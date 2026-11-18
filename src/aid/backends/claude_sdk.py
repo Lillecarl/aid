@@ -1,10 +1,12 @@
 """Backend driving `claude -p` directly over NDJSON, so sessions get Remote Control.
 
-Each prompt spawns one process, writes the user line plus a Remote Control
-enable, and handles NDJSON lines as they arrive until the `result` line.
+One process serves every turn of the session: a prompt writes its user line and
+handles NDJSON lines as they arrive until that turn's `result` line. The first
+turn of a process also enables Remote Control. A process starts on the first
+prompt, and again with `--resume` when it died or its permission flags changed.
 `can_use_tool` prompts answer through the session permission flow, and the
 bridge URLs emit as a RemoteControl event. Measured protocol facts live in
-`docs/sdk-backend.md`. CLI wiring is a later slice.
+`docs/sdk-backend.md`.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import json
 import os
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 import anyio
@@ -54,6 +57,15 @@ log = structlog.get_logger(__name__)
 
 SESSION_ID_FILE = "claude-session-id"
 """The `system init` session id, stable across processes: `--resume` continues it."""
+
+STDERR_FILE: Final = "claude-stderr.log"
+"""The running process's stderr, truncated at each start: a file needs no reader while the process idles."""
+
+INTERRUPT_GRACE: Final = 10.0
+"""Seconds an interrupted turn has to reach its `result` before aid kills the process."""
+
+STOP_GRACE: Final = 5.0
+"""Seconds a process has to exit on closed stdin when the session stops, before aid kills it."""
 
 SDK_OPTIONS: Final = [
     PermissionChoice(option_id="allow", name="Yes", kind="allow_once"),
@@ -150,19 +162,61 @@ def sdk_argv(spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None 
     return argv
 
 
+@dataclass
+class _Claude:
+    """One running `claude -p` process, kept across turns."""
+
+    process: Process
+    flags: list[str]
+    """Its argv without `--resume`: a change means a new process."""
+    stdin_lock: anyio.Lock = field(default_factory=anyio.Lock)
+    """A cancel's interrupt and the turn's permission answers write from different tasks."""
+    buffer: bytes = b""
+    """stdout read past the last whole line."""
+    remote_sent: bool = False
+    turns: int = 0
+
+    async def send(self, message: dict[str, JsonValue]) -> None:
+        if self.process.stdin is None:
+            raise AidError("sdk_failed", "claude process has no stdin")
+        async with self.stdin_lock:
+            await self.process.stdin.send((json.dumps(message) + "\n").encode())
+
+    async def line(self) -> str | None:
+        """The next stdout line; None at EOF."""
+        if self.process.stdout is None:
+            raise AidError("sdk_failed", "claude process has no stdout")
+        while b"\n" not in self.buffer:
+            try:
+                piece = await self.process.stdout.receive()
+            except anyio.EndOfStream:
+                rest, self.buffer = self.buffer, b""
+                return rest.decode(errors="replace") if rest.strip() else None
+            self.buffer += piece
+        raw, self.buffer = self.buffer.split(b"\n", 1)
+        return raw.decode(errors="replace")
+
+
 class ClaudeSdkBackend:
-    """One SDK session: each prompt runs one `claude -p` process to its `result` line."""
+    """One SDK session: one long-lived `claude -p` process, each prompt read to its turn's `result` line."""
 
     def __init__(
-        self, spec: ClaudeSdkSpec, id_file: anyio.Path, started: Started, mcp_config: str | None = None
+        self,
+        spec: ClaudeSdkSpec,
+        state_dir: anyio.Path,
+        started: Started,
+        mcp_config: str | None = None,
     ) -> None:
         self._spec = spec
-        self._id_file = id_file
+        self._id_file = state_dir / SESSION_ID_FILE
+        self._stderr_file = state_dir / STDERR_FILE
         self._started = started
         self._mcp_config = mcp_config
         self._waits = PermissionWaits()
-        self._process: Process | None = None
-        """The running prompt's process, for `cancel` to kill; one prompt runs at a time."""
+        self._claude: _Claude | None = None
+        self._turn: anyio.CancelScope | None = None
+        """The running turn's read scope: `cancel` gives it a deadline after the interrupt."""
+        self._interrupted = False
         self._rc_id: str | None = None
         """The pending Remote Control enable's request id; its control_response carries the bridge URLs."""
         self._streamed = False
@@ -190,96 +244,138 @@ class ClaudeSdkBackend:
 
     async def prompt(self, text: str, emit: Emit, attachments: Sequence[bytes] = ()) -> Output:
         refuse_attachments("claude-sdk", attachments)
-        payload = json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
-        argv = sdk_argv(self._spec, resume=self._started.agent_session, mcp_config=self._mcp_config)
-        env = agent_environment(self._spec.env, inherit=self._spec.inherit_env)
         chunks: list[str] = []
-        stop_reason = "end_turn"
-        stderr_parts: list[bytes] = []
-        async with await anyio.open_process(argv, cwd=self._spec.cwd, env=env) as process:
-            if process.stdin is None or process.stdout is None or process.stderr is None:
-                raise AidError("sdk_failed", "claude process has no stdio")
-            self._process = process
-            self._rc_id = uuid.uuid4().hex
-            try:
-                await process.stdin.send(payload.encode())
-                await process.stdin.send(
-                    (
-                        json.dumps(
-                            {
-                                "type": "control_request",
-                                "request": {"subtype": "remote_control", "enabled": True},
-                                "request_id": self._rc_id,
-                            }
-                        )
-                        + "\n"
-                    ).encode()
-                )
+        stop_reason: str | None = None
+        self._interrupted = False
+        self._turn = anyio.CancelScope()
+        try:
+            with self._turn:
+                claude, line = await self._begin_turn(text)
 
                 async def respond(request_id: str, allow: bool) -> None:
-                    assert process.stdin is not None
-                    behavior: dict[str, str] = (
+                    behavior: dict[str, JsonValue] = (
                         {"behavior": "allow"} if allow else {"behavior": "deny", "message": "Refused in aid."}
                     )
-                    response = {
-                        "type": "control_response",
-                        "response": {"subtype": "success", "request_id": request_id, "response": behavior},
-                    }
-                    await process.stdin.send((json.dumps(response) + "\n").encode())
+                    await claude.send(
+                        {
+                            "type": "control_response",
+                            "response": {"subtype": "success", "request_id": request_id, "response": behavior},
+                        }
+                    )
 
-                async def drain_stderr() -> None:
-                    assert process.stderr is not None
-                    async for piece in process.stderr:
-                        stderr_parts.append(piece)
-
-                async def read_stdout() -> None:
-                    nonlocal stop_reason
-                    assert process.stdout is not None
-                    buffer = b""
-                    async for piece in process.stdout:
-                        buffer += piece
-                        while b"\n" in buffer:
-                            raw, buffer = buffer.split(b"\n", 1)
-                            update = await self._handle_line(raw.decode(errors="replace"), emit, chunks, respond)
-                            if update is not None:
-                                # The turn's `result`: terminal. Claude stays alive on open stdin, so stop
-                                # reading instead of waiting for an EOF that never comes.
-                                stop_reason = update
-                                return
-                    if buffer.strip():
-                        update = await self._handle_line(buffer.decode(errors="replace"), emit, chunks, respond)
-                        if update is not None:
-                            stop_reason = update
-
-                errors: list[BaseException] = []
-                async with anyio.create_task_group() as tg:
-                    tg.start_soon(drain_stderr)
-                    try:
-                        await read_stdout()
-                    except BaseException as error:
-                        errors.append(error)
-                    finally:
-                        tg.cancel_scope.cancel()
-                with contextlib.suppress(OSError):
-                    await process.stdin.aclose()
-                if errors:
-                    raise errors[0]
-                await process.wait()
-                if process.returncode != 0:
-                    tail = b"".join(stderr_parts).decode(errors="replace").strip()[-2000:]
-                    raise AidError("sdk_failed", f"claude exited with {process.returncode}: {tail}")
-            finally:
-                self._process = None
-                self._rc_id = None
-                self._waits.cancel_all()
-        return Output(output="".join(chunks), stop_reason=stop_reason)
+                while (stop_reason := await self._handle_line(line, emit, chunks, respond)) is None:
+                    next_line = await claude.line()
+                    if next_line is None:
+                        # An exit with no `result`: a clean one ends the turn, any other fails it.
+                        await self._ended(claude)
+                        stop_reason = "end_turn"
+                        break
+                    line = next_line
+        finally:
+            self._turn = None
+            self._waits.cancel_all()
+            if stop_reason is None:
+                # Mid-turn and abandoned (an error, the worker's cancellation, an interrupt past its grace): what
+                # the process would print next is unknown, so the next turn resumes in a new one.
+                await self._stop(kill=True)
+        if self._interrupted:
+            stop_reason = "cancelled"
+        return Output(output="".join(chunks), stop_reason=stop_reason or "cancelled")
 
     async def cancel(self) -> None:
-        # Settle pending asks as cancelled and kill the running prompt's process, if any.
+        """Interrupt the running turn: Claude withdraws its pending asks (`control_cancel_request`) and ends the turn
+        with `result` `error_during_execution`, keeping the process (measured 2.1.330). Past `INTERRUPT_GRACE` the
+        turn stops reading and the process is killed."""
         self._waits.cancel_all()
-        if (process := self._process) is not None:
-            with contextlib.suppress(OSError):
-                process.kill()
+        turn, claude = self._turn, self._claude
+        if turn is None or claude is None or self._interrupted:
+            return
+        self._interrupted = True
+        turn.deadline = anyio.current_time() + INTERRUPT_GRACE
+        with contextlib.suppress(OSError, anyio.BrokenResourceError, anyio.ClosedResourceError):
+            await claude.send(
+                {"type": "control_request", "request_id": uuid.uuid4().hex, "request": {"subtype": "interrupt"}}
+            )
+
+    async def aclose(self) -> None:
+        await self._stop(kill=False)
+
+    async def _begin_turn(self, text: str) -> tuple[_Claude, str]:
+        """Send the turn's user line and read the turn's first line, which is `system init` (measured 2.1.330).
+
+        A process that served earlier turns may have died idle, unseen until now: EOF or a broken pipe before that
+        first line means the turn never began, so it goes once more to a new process resuming the session."""
+        for _ in range(2):
+            claude = await self._claude_for_turn()
+            served = claude.turns > 0
+            claude.turns += 1
+            first: str | None = None
+            with contextlib.suppress(OSError, anyio.BrokenResourceError, anyio.ClosedResourceError):
+                await claude.send({"type": "user", "message": {"role": "user", "content": text}})
+                if not claude.remote_sent:
+                    claude.remote_sent = True
+                    self._rc_id = uuid.uuid4().hex
+                    await claude.send(
+                        {
+                            "type": "control_request",
+                            "request": {"subtype": "remote_control", "enabled": True},
+                            "request_id": self._rc_id,
+                        }
+                    )
+                first = await claude.line()
+            if first is not None:
+                return claude, first
+            if not served:
+                await self._ended(claude)
+                raise AidError("sdk_failed", "claude exited before the turn began")
+            log.info("sdk_process_gone", pid=claude.process.pid)
+            await self._stop(kill=True)
+        raise AidError("sdk_failed", "claude exited before the turn began, twice")
+
+    async def _ended(self, claude: _Claude) -> None:
+        """Reap an exited process; a non-zero exit raises with the tail of its stderr."""
+        await self._stop(kill=False)
+        if (code := claude.process.returncode) != 0:
+            tail = (await self._stderr_file.read_bytes()).decode(errors="replace").strip()[-2000:]
+            raise AidError("sdk_failed", f"claude exited with {code}: {tail}")
+
+    async def _claude_for_turn(self) -> _Claude:
+        """The live process, or a new one resuming the session when none lives or its flags changed."""
+        flags = sdk_argv(self._spec, resume=None, mcp_config=self._mcp_config)
+        claude = self._claude
+        if claude is not None and claude.process.returncode is None and claude.flags == flags:
+            return claude
+        await self._stop(kill=claude is not None and claude.process.returncode is None)
+        argv = sdk_argv(self._spec, resume=self._started.agent_session, mcp_config=self._mcp_config)
+        env = agent_environment(self._spec.env, inherit=self._spec.inherit_env)
+        stderr = await anyio.open_file(self._stderr_file, "wb")
+        try:
+            process = await anyio.open_process(argv, cwd=self._spec.cwd, env=env, stderr=stderr.wrapped)
+        finally:
+            await stderr.aclose()
+        self._claude = _Claude(process=process, flags=flags)
+        log.info("sdk_process_started", pid=process.pid, resume=self._started.agent_session)
+        return self._claude
+
+    async def _stop(self, *, kill: bool) -> None:
+        """End the process: closed stdin lets Claude exit 0, `kill` or `STOP_GRACE` past that kills it."""
+        claude, self._claude, self._rc_id = self._claude, None, None
+        if claude is None:
+            return
+        process = claude.process
+        with anyio.CancelScope(shield=True):
+            if kill:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+            elif process.stdin is not None:
+                with contextlib.suppress(OSError, anyio.BrokenResourceError, anyio.ClosedResourceError):
+                    await process.stdin.aclose()
+            with anyio.move_on_after(STOP_GRACE) as waited:
+                await process.wait()
+            if waited.cancelled_caught:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+            await process.aclose()
 
     def answer_permission(
         self,
@@ -373,7 +469,8 @@ class ClaudeSdkBackend:
         """Answer one `can_use_tool` prompt: policy at once, ask waits, then reply over stdin as control_response.
 
         Mirrors the ACP backend: ALLOW answers allow, DENY refuses, ASK emits a PermissionRequest and waits for an
-        answer, refused after `permission_timeout`. A cancelled wait raises loudly; the turn ends.
+        answer, refused after `permission_timeout`. A cancelled wait sends nothing: the interrupt behind it makes
+        Claude withdraw the ask itself.
         """
         permission = PermissionRequest(
             request_id=uuid.uuid4().hex,
@@ -407,7 +504,7 @@ class ClaudeSdkBackend:
         )
         await emit(decision)
         if decision.by is PermissionDecider.CANCEL:
-            raise AidError("sdk_cancelled", "turn cancelled during permission wait")
+            return
         if request_id:
             await respond(request_id, decision.option_id == "allow")
         else:
@@ -444,4 +541,8 @@ async def open_sdk(spec: ClaudeSdkSpec, state_dir: anyio.Path) -> AsyncGenerator
         mcp_file = state_dir / MCP_CONFIG_FILE
         await write_private(mcp_file, json.dumps(claude_config(servers)), 0o600)
         mcp_config = str(mcp_file)
-    yield ClaudeSdkBackend(spec, id_file, started, mcp_config)
+    backend = ClaudeSdkBackend(spec, state_dir, started, mcp_config)
+    try:
+        yield backend
+    finally:
+        await backend.aclose()

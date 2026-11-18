@@ -24,15 +24,17 @@ message per line.
 
 ## Outbound (stdout)
 
-- `system init` first: session id, tools, models, skills. `system
-  bridge_state` tracks the bridge. `assistant` carries model content blocks
-  (tool_use included). `result` ends the turn (`subtype: success`, spend
-  attached); aid closes stdin and the process exits — one process per turn.
+- `system init` first, at the start of every turn: session id, tools,
+  models, skills. `system bridge_state` tracks the bridge. `assistant`
+  carries model content blocks (tool_use included). `result` ends the turn
+  (`subtype: success`, spend attached).
 - `rate_limit_event` may appear mid-stream; worth surfacing, not fatal.
-- Measured 2026-10-11: with stdin held open the process stays alive after
-  `result` (multi-turn server posture), so aid stops reading at `result`,
-  closes stdin, and reaps the exit. Permission answers go over stdin while
-  the turn runs, which is why stdin stays open until `result`.
+- One process serves every turn (measured 2026-11-22, 2.1.330, Haiku): with
+  stdin held open it stays alive after `result`, the next `user` line starts
+  the next turn with the conversation kept, and closed stdin makes it exit 0.
+  aid keeps one per session, started on the first prompt; a permission flag
+  change or a dead process starts a new one with `--resume`. Remote Control
+  is enabled once per process.
 
 ## Permissions
 
@@ -49,9 +51,13 @@ were read in structuredIO.ts, not yet captured live.
 - `--resume <session-id>` continues the on-disk transcript
   (`~/.claude/projects/<slug>/`); the id is stable across processes and is
   what aid persists per session. Verify with one live run.
-- Abort is process kill (measured 2026-10-11: exit -9, the turn ends
-  `sdk_failed`); what lands on stdout then is unmeasured. Cancel
-  must also answer pending `can_use_tool` requests, as the ACP backend does.
+- Abort is `{"type":"control_request","request":{"subtype":"interrupt"}}`
+  (measured 2026-11-22, 2.1.330): `control_response` success, then `result`
+  `error_during_execution`, and the process takes the next turn. During a
+  pending `can_use_tool`, Claude first sends `control_cancel_request` and
+  withdraws the ask itself (the tool did not run), so aid answers nothing.
+  aid reports the turn `cancelled`. A turn with no `result` within
+  `INTERRUPT_GRACE` is killed; the next turn resumes in a new process.
 
 ## Spend log
 

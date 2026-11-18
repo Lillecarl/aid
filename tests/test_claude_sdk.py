@@ -9,6 +9,7 @@ import anyio
 import pytest
 from pydantic import ValidationError
 
+from aid.backends import claude_sdk
 from aid.backends.claude_sdk import SESSION_ID_FILE, ClaudeSdkBackend, open_sdk
 from aid.mcp import AID_TOOLS_RULE, MCP_CONFIG_FILE
 from aid.protocol import (
@@ -25,6 +26,7 @@ from aid.protocol import (
 from aid.spec import BUILTIN_MCP_SERVER, AgentKind, ClaudeSdkSpec, PermissionMode
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from aid.protocol import SessionEvent
@@ -40,6 +42,21 @@ PERMISSION_LINE = (
 FAKE_CLAUDE = """\
 #!/bin/sh
 echo "$@" >> "$FAKE_CLAUDE_ARGV"
+# Real claude serves turns until stdin closes; the other modes end after one, as a process that died would.
+if [ "$FAKE_CLAUDE_MODE" = persist ]; then
+  n=0
+  while read line; do
+    echo "$line" >> "$FAKE_CLAUDE_STDIN"
+    case "$line" in *'"type": "user"'*)
+      n=$((n+1))
+      echo '{"type":"system","subtype":"init","session_id":"sess-123","tools":["Bash","Read","mcp__aid__send_message"]}'
+      echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"turn '$n'"}]}}'
+      echo '{"type":"result","subtype":"success","result":"turn '$n'"}' ;;
+    esac
+  done
+  echo "exited on eof" >> "$FAKE_CLAUDE_STDIN"
+  exit 0
+fi
 read userline
 echo "$userline" >> "$FAKE_CLAUDE_STDIN"
 echo '{"type":"system","subtype":"init","session_id":"sess-123","tools":["Bash","Read","mcp__aid__send_message"]}'
@@ -77,8 +94,25 @@ case "$FAKE_CLAUDE_MODE" in
     fi
     ;;
   ask_hang)
+    # As claude 2.1.330 answers an interrupt during an ask: it withdraws the ask and ends the turn.
     echo '__PERMISSION_LINE__'
-    sleep 30
+    while read line; do
+      echo "$line" >> "$FAKE_CLAUDE_STDIN"
+      case "$line" in *'"interrupt"'*)
+        echo '{"type":"control_cancel_request","request_id":"cr-1"}'
+        echo '{"type":"result","subtype":"error_during_execution","is_error":true}'
+        cat > /dev/null
+        exit 0 ;;
+      esac
+    done
+    ;;
+  deaf)
+    echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}'
+    exec sleep 30
+    ;;
+  crash)
+    echo 'boom: no credentials' >&2
+    exit 3
     ;;
   rc)
     read rcline
@@ -299,8 +333,10 @@ async def test_ask_timeout_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 async def test_tool_modes_become_claudes_own_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """allow and deny go to Claude Code as tool flags, ask as a setting; a change reaches the next prompt."""
+    """allow and deny go to Claude Code as tool flags, ask as a setting; a change restarts the running process for
+    the next prompt, resumed."""
     fake, argv_log, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
     state = anyio.Path(str(tmp_path / "state"))
     await state.mkdir()
 
@@ -319,6 +355,7 @@ async def test_tool_modes_become_claudes_own_rules(tmp_path: Path, monkeypatch: 
     assert '--settings {"permissions": {"ask": ["Read"]}}' in first
     assert f"--allowedTools {AID_TOOLS_RULE} Edit WebFetch --verbose" in second
     assert "--settings" not in second and "--disallowedTools" not in second
+    assert f"--resume {FAKE_ID}" in second
     assert [(t.name, t.group) for t in tools] == [
         ("Bash", "claude"),
         ("Read", "claude"),
@@ -351,9 +388,26 @@ async def test_a_tool_set_to_ask_waits_whatever_the_session_mode(
     assert decision.by is PermissionDecider.TIMEOUT
 
 
-async def test_cancelled_ask_settles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`cancel` during an ASK wait settles the turn without hanging."""
-    fake, _, _ = write_fake(tmp_path, monkeypatch)
+async def cancel_when(
+    backend: ClaudeSdkBackend, prompt: str, emit: Callable[[SessionEvent], Awaitable[None]], ready: anyio.Event
+) -> Output:
+    """Run a prompt and cancel it once `ready` is set."""
+    outputs: list[Output] = []
+
+    async def run() -> None:
+        outputs.append(await backend.prompt(prompt, emit))
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run)
+        await ready.wait()
+        await backend.cancel()
+    return outputs[0]
+
+
+async def test_cancelled_ask_interrupts_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`cancel` during an ASK wait interrupts: Claude withdraws the ask, so aid answers nothing, and the turn ends
+    cancelled on its `result`."""
+    fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ask_hang")
     state = anyio.Path(str(tmp_path / "state"))
     await state.mkdir()
@@ -365,26 +419,96 @@ async def test_cancelled_ask_settles(tmp_path: Path, monkeypatch: pytest.MonkeyP
         if isinstance(event, PermissionRequest):
             asked.set()
 
-    errors: list[AidError] = []
-    backends: list[ClaudeSdkBackend] = []
-
-    async def run() -> None:
-        try:
-            async with open_sdk(make_spec(tmp_path, fake, permission=PermissionMode.ASK), state) as backend:
-                backends.append(backend)
-                await backend.prompt("run echo hi", emit)
-        except AidError as error:
-            errors.append(error)
-
     with anyio.fail_after(15):
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(run)
-            await asked.wait()
-            await backends[0].cancel()
+        async with open_sdk(make_spec(tmp_path, fake, permission=PermissionMode.ASK), state) as backend:
+            output = await cancel_when(backend, "run echo hi", emit, asked)
+    assert output.stop_reason == "cancelled"
     assert [decision.by for decision in events if isinstance(decision, PermissionDecision)] == [
         PermissionDecider.CANCEL
     ]
-    assert [error.code for error in errors] == ["sdk_cancelled"]
+    stdin = stdin_log.read_text()
+    assert '"interrupt"' in stdin
+    assert "behavior" not in stdin
+
+
+async def test_an_unanswered_interrupt_kills_after_its_grace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A process that never ends its turn after an interrupt is killed; the next prompt resumes in a new one."""
+    fake, argv_log, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "deaf")
+    monkeypatch.setattr(claude_sdk, "INTERRUPT_GRACE", 0.5)
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    working = anyio.Event()
+
+    async def emit(event: SessionEvent) -> None:
+        if isinstance(event, TextDelta):
+            working.set()
+
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+            output = await cancel_when(backend, "hello", emit, working)
+            monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
+            again = await backend.prompt("again", emit)
+    assert (output.output, output.stop_reason) == ("working", "cancelled")
+    assert again.output == "turn 1"
+    assert len(argv_log.read_text().splitlines()) == 2
+
+
+async def test_one_process_serves_every_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turns reuse the running process; closing the session closes its stdin, and Claude exits on that."""
+    fake, argv_log, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    events: list[SessionEvent] = []
+
+    async def emit(event: SessionEvent) -> None:
+        events.append(event)
+
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+            first = await backend.prompt("one", emit)
+            second = await backend.prompt("two", emit)
+            assert "exited on eof" not in stdin_log.read_text()
+    assert (first.output, second.output) == ("turn 1", "turn 2")
+    assert len(argv_log.read_text().splitlines()) == 1
+    stdin = stdin_log.read_text()
+    # Remote Control is enabled once per process, not per turn.
+    assert stdin.count('"remote_control"') == 1
+    assert stdin.rstrip().endswith("exited on eof")
+
+
+async def test_a_dead_process_is_resumed_by_the_next_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default fake exits after its turn, as a crashed Claude would: the next prompt starts one with --resume."""
+    fake, argv_log, _ = write_fake(tmp_path, monkeypatch)
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+
+    async def emit(event: SessionEvent) -> None:
+        return None
+
+    async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+        await backend.prompt("hello", emit)
+        await backend.prompt("again", emit)
+    first, second = argv_log.read_text().splitlines()
+    assert "--resume" not in first
+    assert f"--resume {FAKE_ID}" in second
+
+
+async def test_an_exit_before_the_result_fails_with_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, _, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "crash")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+
+    async def emit(event: SessionEvent) -> None:
+        return None
+
+    async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+        with pytest.raises(AidError) as caught:
+            await backend.prompt("hello", emit)
+    assert caught.value.code == "sdk_failed"
+    assert "claude exited with 3: boom: no credentials" in caught.value.message
 
 
 async def test_deltas_arrive_before_process_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
