@@ -125,6 +125,39 @@ def test_variadic_options_go_before_other_arguments() -> None:
     ]
 
 
+def test_a_fork_resumes_a_copy_under_its_own_id() -> None:
+    spec = ClaudeTtySpec(cwd="/", aid_tools=False, fork_from="parent")
+    assert claude_argv(spec, [], "own", resume=False, mcp_config=None, settings="/s") == [
+        "claude",
+        "--settings",
+        "/s",
+        "--resume",
+        "parent",
+        "--fork-session",
+        "--session-id",
+        "own",
+    ]
+    # Once its own transcript exists, it resumes that.
+    assert claude_argv(spec, [], "own", resume=True, mcp_config=None, settings="/s")[-2:] == ["--resume", "own"]
+
+
+@needs_pymux
+async def test_a_fork_records_only_its_own_turns(daemon: Paths, tmp_path: Path, pymux_socket: str) -> None:
+    """The fork's transcript starts with copies of the parent's entries: those are the parent's history."""
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            parent = await client.create("tty", fake_spec(tmp_path, pymux_socket))
+            await parent.run("before the fork")
+            [started] = [e.item for e in (await parent.history(limit=1000)).entries if isinstance(e.item, Started)]
+            assert started.agent_session is not None
+            spec = fake_spec(tmp_path, pymux_socket).model_copy(update={"fork_from": started.agent_session})
+            fork = await client.create("tty.branch", spec)
+            answer = await fork.run("after the fork")
+            texts = [e.item for e in (await fork.history(limit=1000)).entries if isinstance(e.item, PromptEntry)]
+    assert answer.output == "echo: after the fork"
+    assert [p.text for p in texts] == ["after the fork"]
+
+
 def test_tool_modes_become_claudes_rules() -> None:
     modes = {"Read": PermissionMode.ALLOW, "Bash": PermissionMode.DENY, "WebFetch": PermissionMode.ASK}
     spec = ClaudeTtySpec(cwd="/", tool_permissions=modes)

@@ -276,7 +276,13 @@ class Fake:
 
 def main() -> None:
     args = sys.argv[1:]
-    session_id = next(args[i + 1] for i, a in enumerate(args) if a in ("--session-id", "--resume"))
+    named = {a: args[i + 1] for i, a in enumerate(args) if a in ("--session-id", "--resume")}
+    if "--fork-session" in args:
+        # As Claude 2.1.330: the copy is the parent's transcript, entries and uuids kept, under the new id.
+        session_id = named["--session-id"]
+        transcript_path(session_id).write_bytes(transcript_path(named["--resume"]).read_bytes())
+    else:
+        session_id = named.get("--session-id") or named["--resume"]
     mcp_config = next((args[i + 1] for i, a in enumerate(args) if a == "--mcp-config"), None)
     settings = next((args[i + 1] for i, a in enumerate(args) if a == "--settings"), None)
     old = termios.tcgetattr(0)

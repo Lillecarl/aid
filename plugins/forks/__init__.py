@@ -2,7 +2,7 @@
 ask, and its answer comes back to the session as a message, which wakes it.
 
 The copy is a session of its own, `<parent>.fork-<hex>`, holding the parent's conversation as it stands inside the
-`fork` call: a native session's snapshot (`Coding.snapshot`), or a claude-sdk session's Claude conversation, resumed
+`fork` call: a native session's snapshot (`Coding.snapshot`), or a Claude Code session's conversation (claude-sdk, claude-tty), resumed
 with `--fork-session`. Its requests start with the parent's, so the provider's prompt cache carries the shared
 prefix: the fork reads a side question in full and the parent keeps only the answer. The fork is deleted once it
 answers, fails or is cancelled. Bundled and on by default (`autostart`).
@@ -24,7 +24,7 @@ import structlog
 import aid
 from aid.paths import default_paths
 from aid.protocol import AidError, GetSpec, Output, TurnError, Usage
-from aid.spec import AgentSpecAdapter, ClaudeSdkSpec, NativeSpec, PermissionMode
+from aid.spec import AgentSpecAdapter, ClaudeSdkSpec, ClaudeTtySpec, NativeSpec, PermissionMode
 
 if TYPE_CHECKING:
     from anyio.abc import TaskGroup
@@ -48,8 +48,8 @@ HISTORY_FILE: Final = "history.json"
 """The native engine's history in a session dir (`aid.backends.native.HISTORY_FILE`, which the daemon hosting this
 plugin must not import: it pulls in the agent loop)."""
 CLAUDE_SESSION_FILE: Final = "claude-session-id"
-"""A claude-sdk session's Claude session id (`aid.backends.claude_sdk.SESSION_ID_FILE`), written at its first
-`system init`. Not `SessionStatus.agent_session`: that comes from the worker's start, before Claude names it."""
+"""A Claude Code session's id (`SESSION_ID_FILE` of `aid.backends.claude_sdk` and `claude_tty`), written once Claude
+names it. Not `SessionStatus.agent_session`: a claude-sdk worker's start records that before Claude names it."""
 PERSON_PARENT_CHARS: Final = 50
 """A person's fork, `<parent>.branch-<hex>` or `<parent>.btw-<hex>`: 50 characters of the parent fit the 64 of a
 name. Never `.fork-`, which `run` treats as an agent's fork left over and deletes."""
@@ -169,12 +169,12 @@ class Forks(aid.Plugin):
         match parent:
             case NativeSpec() if snapshot is not None:
                 update["seed_history"] = snapshot
-            case ClaudeSdkSpec():
+            case ClaudeSdkSpec() | ClaudeTtySpec():
                 # Claude Code holds the conversation: the fork resumes a copy of it, as far as this call.
                 update["fork_from"] = await _claude_session(caller)
                 instructions = f"{PREAMBLE}\n\n{instructions}"
             case _:
-                raise AidError("unsupported", "native and claude-sdk sessions fork; this one cannot")
+                raise AidError("unsupported", "ACP sessions cannot fork; native and Claude Code ones can")
         name = f"{caller[:PARENT_CHARS]}.fork-{secrets.token_hex(3)}"
         await self._client.create(name, parent.model_copy(update=update))
         self._tg.start_soon(self._answer, caller, name, instructions)
@@ -194,14 +194,15 @@ class Forks(aid.Plugin):
                 update["seed_history"] = await _seed(session, name)
                 if mode == "btw":
                     update["tools"] = btw_tools(parent.tools)
-            case ClaudeSdkSpec():
+            case ClaudeSdkSpec() | ClaudeTtySpec():
                 update["fork_from"] = await _claude_session(session)
                 if mode == "btw":
                     denied = dict.fromkeys(BTW_CLAUDE_DENIED, PermissionMode.DENY)
                     update["tool_permissions"] = {**parent.tool_permissions, **denied}
-                    update["permission"] = PermissionMode.DENY
+                    if isinstance(parent, ClaudeSdkSpec):
+                        update["permission"] = PermissionMode.DENY
             case _:
-                raise AidError("unsupported", f"{parent.kind} sessions cannot fork: native and claude-sdk can")
+                raise AidError("unsupported", f"{parent.kind} sessions cannot fork: native and Claude Code ones can")
         await client.create(name, parent.model_copy(update=update))
         return name
 

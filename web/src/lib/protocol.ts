@@ -395,6 +395,7 @@ export interface ClaudeTtySpec {
   env?: {
     [k: string]: string;
   };
+  fork_from?: string | null;
   hooks?: Hook[];
   inherit_env?: boolean;
   kind: "claude-tty";

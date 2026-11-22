@@ -71,6 +71,14 @@ def find_transcript(base: Path, session_id: str) -> Path | None:
     return next((base / "projects").glob(f"*/{session_id}.jsonl"), None)
 
 
+def entry_ids(path: Path) -> frozenset[str]:
+    """The uuids of a transcript's entries: a fork's transcript starts with copies of them."""
+    with path.open("rb") as f:
+        return frozenset(
+            entry.uuid for line in f if line.strip() and (entry := TranscriptEntry.parse(line)) and entry.uuid
+        )
+
+
 # Enough of a transcript's end to hold its last few entries; one entry can be a whole file's diff.
 _TAIL: Final = 256 * 1024
 
@@ -149,6 +157,8 @@ class TranscriptEntry(_Lenient):
 
     type: str = ""
     subtype: str | None = None
+    uuid: str | None = None
+    """Kept when `--fork-session` copies an entry into the fork's transcript (measured 2.1.330)."""
     is_sidechain: bool = Field(False, alias="isSidechain")
     is_meta: bool = Field(False, alias="isMeta")
     origin: _Origin | None = None

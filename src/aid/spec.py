@@ -388,6 +388,9 @@ class ClaudeTtySpec(_Spec):
     tool_permissions: dict[str, PermissionMode] = Field(default_factory=dict[str, PermissionMode])
     """Modes by Claude Code tool name, as Claude's own rules at launch, as `ClaudeSdkSpec.tool_permissions`: Claude
     asks an ask tool in its pane, and aid's people through the PermissionRequest hook. A change restarts Claude."""
+    fork_from: str | None = None
+    """A Claude session id this session starts as a copy of: until its own transcript exists, Claude starts with
+    `--resume ID --fork-session --session-id OWN`. What the copy carries over is not recorded again."""
 
 
 class ClaudeSdkSpec(_Spec):

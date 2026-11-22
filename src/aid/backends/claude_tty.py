@@ -67,6 +67,7 @@ from aid.mcp import MCP_CONFIG_FILE, claude_config, claude_rules, session_server
 from aid.paths import default_paths, hook_socket
 from aid.protocol import (
     Activity,
+    AidError,
     Lifecycle,
     Output,
     PaneAddress,
@@ -88,6 +89,7 @@ from aid.transcript import (
     TurnEnded,
     TurnUsage,
     config_dir,
+    entry_ids,
     find_transcript,
     human_prompt,
     items_from_entry,
@@ -216,7 +218,13 @@ def claude_argv(
     allowed, denied, _ = claude_rules(spec.tool_permissions, aid_tools=spec.aid_tools)
     rules = [*(["--allowedTools", *allowed] if allowed else []), *(["--disallowedTools", *denied] if denied else [])]
     channel = ["--dangerously-load-development-channels", f"server:{BUILTIN_MCP_SERVER}"] if spec.aid_tools else []
-    session = ["--resume" if resume else "--session-id", session_id]
+    if resume:
+        session = ["--resume", session_id]
+    elif spec.fork_from is not None:
+        # Measured 2.1.330: the copy gets the id named here, and the parent's transcript stays as it was.
+        session = ["--resume", spec.fork_from, "--fork-session", "--session-id", session_id]
+    else:
+        session = ["--session-id", session_id]
     return [*spec.command, *mcp, *rules, *channel, "--settings", settings, *session, *args]
 
 
@@ -335,8 +343,11 @@ class ClaudeTtyBackend:
         session_id: str,
         started: Started,
         offset: int,
+        inherited: frozenset[str] = frozenset(),
     ) -> None:
         self._server = server
+        # A fork's transcript starts with copies of its parent's entries: the parent's history, not this one's.
+        self._inherited = inherited
         self._pane = pane
         self._transcripts = transcripts
         self._id_file = id_file
@@ -516,6 +527,8 @@ class ClaudeTtyBackend:
             await self._record(uuid.uuid4().hex, item)
 
     async def _take(self, entry: TranscriptEntry) -> None:
+        if entry.uuid is not None and entry.uuid in self._inherited:
+            return
         prompt = human_prompt(entry)
         items = items_from_entry(entry)
         if self._turn is None:
@@ -678,6 +691,12 @@ async def open_claude_tty(spec: ClaudeTtySpec, state_dir: anyio.Path) -> AsyncGe
     transcript = await anyio.to_thread.run_sync(find_transcript, transcripts, session_id)
     resume = transcript is not None
     offset = (await anyio.Path(transcript).stat()).st_size if transcript else 0
+    inherited: frozenset[str] = frozenset()
+    if not resume and spec.fork_from is not None:
+        parent = await anyio.to_thread.run_sync(find_transcript, transcripts, spec.fork_from)
+        if parent is None:
+            raise AidError("nothing_to_fork", f"no Claude transcript for session {spec.fork_from}")
+        inherited = await anyio.to_thread.run_sync(entry_ids, parent)
     # Known only from a transcript: a new session has none until its first turn.
     version = await anyio.to_thread.run_sync(last_version, transcript) if transcript else None
     mcp_config: str | None = None
@@ -715,7 +734,7 @@ async def open_claude_tty(spec: ClaudeTtySpec, state_dir: anyio.Path) -> AsyncGe
         await _wait_ready(pane, spec.trust_cwd)
         agent = f"Claude Code {version}" if version else None
         started = Started(pid=os.getpid(), agent_session=session_id, resumed=resume, agent=agent)
-        yield ClaudeTtyBackend(server, pane, transcripts, id_file, session_id, started, offset)
+        yield ClaudeTtyBackend(server, pane, transcripts, id_file, session_id, started, offset, inherited)
     finally:
         with anyio.CancelScope(shield=True):
             await server.cmd(["kill-window", "-t", pane.window_id], check=False)

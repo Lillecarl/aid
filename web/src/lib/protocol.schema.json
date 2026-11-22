@@ -647,6 +647,17 @@
           },
           "type": "object"
         },
+        "fork_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "hooks": {
           "items": {
             "$ref": "#/$defs/Hook"
