@@ -21,8 +21,11 @@ in
       Service = unit.serviceConfig // {
         Environment = lib.mapAttrsToList (name: value: "${name}=${value}") (
           {
+            # NixOS's setuid wrappers (sudo, ping) before the store copies in sw/bin, which lack the
+            # setuid bit: a session's `sudo` otherwise refuses to run. Absent elsewhere, and then harmless.
             PATH = lib.concatStringsSep ":" [
               (lib.makeBinPath unit.path)
+              "/run/wrappers/bin"
               "${config.home.profileDirectory}/bin"
               "/run/current-system/sw/bin"
             ];

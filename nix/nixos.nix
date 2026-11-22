@@ -43,7 +43,8 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
-      inherit (unit) path;
+      # The setuid wrappers (sudo, ping): sw/bin's copies lack the setuid bit.
+      path = [ "/run/wrappers" ] ++ unit.path;
       environment = {
         AID_RUNTIME_DIR = runtimeDir;
         AID_STATE_DIR = "/var/lib/aid";
