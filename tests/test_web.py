@@ -321,6 +321,25 @@ async def test_zws_control_relays_what_the_page_may_ask(web: Web, tmp_path: Path
     assert closed.value.rcvd.code == 1008  # A request of two frames.
 
 
+async def test_zws_page_messages_come_from_a_person(web: Web, tmp_path: Path) -> None:
+    """The page sends `PersonMessage`; the daemon gets a `SendMessage` with no sender, and a sender is refused."""
+    spec = py_spec(tmp_path, "agents:echo").model_dump(mode="json")
+    with anyio.fail_after(TIMEOUT):
+        headers = await zws_cookie(web)
+        async with zws_connect(web, "/api/zws/control", headers) as ws:
+            await zws_call(ws, {"op": "create", "id": "c", "name": "echo", "spec": spec})
+            [forged] = await zws_call(ws, {"op": "message", "id": "f", "to": "echo", "text": "x", "sender": "other"})
+            [sent] = await zws_call(
+                ws, {"op": "message", "id": "m", "to": "echo", "text": "hello", "delivery": "wait_for_turn"}
+            )
+            [page] = await zws_call(ws, {"op": "history", "id": "h", "session": "echo"})
+    items = [e["item"] for e in page["data"]["entries"]]
+    assert (forged["reply"], forged["code"]) == ("failure", "invalid_request")
+    assert sent["reply"] == "done"
+    [message] = [item for item in items if item["type"] == "message"]
+    assert (message["sender"], message["text"]) == (None, "hello")
+
+
 async def test_zws_events_follow_subscriptions(web: Web, tmp_path: Path) -> None:
     spec = py_spec(tmp_path, "agents:echo").model_dump(mode="json")
     with anyio.fail_after(TIMEOUT):

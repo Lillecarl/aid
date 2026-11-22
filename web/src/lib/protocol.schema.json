@@ -2306,6 +2306,7 @@
           "history": "#/$defs/GetHistory",
           "list": "#/$defs/ListSessions",
           "live": "#/$defs/GetLive",
+          "message": "#/$defs/PersonMessage",
           "models": "#/$defs/ListModels",
           "prompt": "#/$defs/Prompt",
           "sandbox": "#/$defs/SetSandbox",
@@ -2349,6 +2350,9 @@
         },
         {
           "$ref": "#/$defs/Prompt"
+        },
+        {
+          "$ref": "#/$defs/PersonMessage"
         },
         {
           "$ref": "#/$defs/Cancel"
@@ -2595,6 +2599,37 @@
         "mode"
       ],
       "title": "PermissionRequest",
+      "type": "object"
+    },
+    "PersonMessage": {
+      "additionalProperties": false,
+      "description": "A person's message to a session, from the page. aid web sends it on as a `SendMessage` with no sender: the\npage cannot name one. Never on the daemon's sockets.",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/Delivery",
+          "default": "interrupt"
+        },
+        "id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "message",
+          "default": "message",
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "to",
+        "text"
+      ],
+      "title": "PersonMessage",
       "type": "object"
     },
     "PluginInfo": {

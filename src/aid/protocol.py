@@ -278,6 +278,19 @@ class SendMessage(_Request):
     `supervise` plugin; dropped from an agent or any other plugin."""
 
 
+class PersonMessage(_Request):
+    """A person's message to a session, from the page. aid web sends it on as a `SendMessage` with no sender: the
+    page cannot name one. Never on the daemon's sockets."""
+
+    op: Literal["message"] = "message"
+    to: str
+    text: str
+    delivery: Delivery = Delivery.INTERRUPT
+
+    def as_send(self) -> SendMessage:
+        return SendMessage(id=self.id, to=self.to, text=self.text, delivery=self.delivery)
+
+
 class ReceiveMessages(_Request):
     """The messages waiting for a session, taken out of its mailbox. Waits up to `wait` seconds for one to arrive;
     an empty list means none did. An interactive Claude session's channel server asks; any other session only

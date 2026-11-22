@@ -121,6 +121,7 @@ export type PageRequest =
   | GetSummary
   | GetLive
   | Prompt
+  | PersonMessage
   | Cancel
   | CompactSession
   | AnswerPermission
@@ -134,6 +135,10 @@ export type PageRequest =
   | DeleteSession
   | ChangeDirectory
   | AnswerDirectory;
+/**
+ * When a message reaches a session that is in a turn.
+ */
+export type Delivery2 = "interrupt" | "wait_for_turn";
 
 export interface AidProtocol {
   [k: string]: unknown;
@@ -1044,6 +1049,20 @@ export interface Prompt {
   op: "prompt";
   session: string;
   text: string;
+}
+/**
+ * A person's message to a session, from the page. aid web sends it on as a `SendMessage` with no sender: the
+ * page cannot name one. Never on the daemon's sockets.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "PersonMessage".
+ */
+export interface PersonMessage {
+  delivery?: Delivery2;
+  id?: string;
+  op: "message";
+  text: string;
+  to: string;
 }
 /**
  * Change a session's permission modes: `default`, the spec's `permission`, and `tools` by name (None returns a
