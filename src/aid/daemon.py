@@ -27,7 +27,7 @@ from aid.control import AGENT_ID_PREFIX, authorize
 from aid.history import HISTORY_FILE, HistoryLog, Recorder
 from aid.inbox import INBOX_FILE, Inbox
 from aid.launcher import CommandLauncher, WorkerArgs
-from aid.messaging import AID_SENDER, BACKGROUND_SENDER, wake_prompt
+from aid.messaging import AID_SENDER, BACKGROUND_SENDER, arrived, wake_prompt
 from aid.paths import hook_socket
 from aid.plugins import PLUGIN_FILE, Grant, PluginSpec
 from aid.protocol import (
@@ -100,6 +100,7 @@ from aid.protocol import (
     Started,
     StartFailed,
     StartSession,
+    Steer,
     StopSession,
     StreamChunk,
     TextDelta,
@@ -191,6 +192,10 @@ class _Session:
     """The prompt running now, a client's or a wake. The worker takes one at a time."""
     mail: anyio.Event = field(default_factory=anyio.Event)
     """Set when `inbox` gains a message, for a channel server waiting on it."""
+    steers: bool = False
+    """The running worker's backend takes messages mid-turn by `Steer` (its Hello)."""
+    dispatch: anyio.Lock = field(default_factory=anyio.Lock)
+    """One inbox claim open at a time: a steer holds it until the worker answers, a wake until it sends."""
     started: Started | None = None
     """What the last worker said about its agent. Kept after it exits: the agent session carries on."""
     models: list[str] = field(default_factory=list[str])
@@ -396,6 +401,15 @@ class _Peer:
             log.info("reply_undeliverable", agent_key=self.agent_key, plugin=self.plugin)
 
 
+@dataclass
+class _Waiter:
+    """A request the daemon sent a worker itself and awaits: the worker's Done or Failure, or None if it exited."""
+
+    session: str
+    answered: anyio.Event = field(default_factory=anyio.Event)
+    reply: Done | Failure | None = None
+
+
 @dataclass(frozen=True)
 class _Route:
     client: _Peer | None
@@ -442,6 +456,7 @@ class Daemon:
         self._plugin_lock = anyio.Lock()
         self._sessions: dict[str, _Session] = {}
         self._routes: dict[str, _Route] = {}
+        self._waiting: dict[str, _Waiter] = {}
         self._handling: set[str] = set()
         """Ids of requests still in `_dispatch`, which a route does not name yet."""
         self._ctx = zmq.asyncio.Context()
@@ -1078,6 +1093,8 @@ class Daemon:
                     events.supervision_topic(request.event.session), request.event.model_dump_json().encode()
                 )
                 return Done(id=request.id)
+            case Steer():
+                raise AidError("forbidden", "only the daemon hands messages to a running turn")
             case CallResult():
                 waiting = self._calls.get(request.call)
                 if waiting is None or waiting[0] != client.plugin:
@@ -1304,6 +1321,9 @@ class Daemon:
     async def _wake(self, session: _Session) -> None:
         if not self._serving:
             return
+        if session.turn is not None and session.steers:
+            await self._steer(session)
+            return
         if not session.uses_channel:
             await self._deliver(session)
             return
@@ -1314,8 +1334,42 @@ class Daemon:
             log.exception("worker_start_failed", session=session.name)
         await self._publish_changes()
 
+    async def _steer(self, session: _Session) -> None:
+        """Hand interrupting messages to the running turn. The claim stays open until the worker answers: Done
+        finishes it, anything else returns the batch to wait for the turn's end, which wakes as usual."""
+        async with session.dispatch:
+            turn = session.turn
+            if not self._serving or turn is None or not session.steers or not session.inbox.ready(interrupts_only=True):
+                return
+            request = Steer(session=session.name, turn=turn, text="")
+            messages = await session.inbox.claim(request.id, interrupts_only=True)
+            if not messages:
+                await session.inbox.finish(request.id)
+                return
+            request = request.model_copy(update={"text": arrived(messages)})
+            waiter = _Waiter(session.name)
+            self._waiting[request.id] = waiter
+            try:
+                await self._send_worker(session, request)
+                await waiter.answered.wait()
+            except zmq.ZMQError:
+                log.warning("steer_unsent", session=session.name, exc_info=True)
+            finally:
+                self._waiting.pop(request.id, None)
+            if isinstance(waiter.reply, Done):
+                await session.inbox.finish(request.id)
+                return
+            await session.inbox.release(request.id)
+        # The turn may have ended while the worker answered: its end found nothing to wake for.
+        if session.turn is None:
+            await self._deliver(session)
+
     async def _deliver(self, session: _Session) -> None:
         """Hand the inbox to a turn of its own, unless a turn is running: its end calls this again."""
+        async with session.dispatch:
+            await self._start_wake(session)
+
+    async def _start_wake(self, session: _Session) -> None:
         if not self._serving or session.turn is not None or not session.inbox:
             return
         request = Prompt(session=session.name, text="")
@@ -1664,6 +1718,10 @@ class Daemon:
             if session.handle is handle:
                 session.handle = None
                 session.peer = None
+                session.steers = False
+            for waiter in self._waiting.values():
+                if waiter.session == session.name:
+                    waiter.answered.set()
             for request_id, route in list(self._routes.items()):
                 if route.session == session.name:
                     del self._routes[request_id]
@@ -1746,6 +1804,7 @@ class Daemon:
                         log.info("worker_ready", session=name, pid=reply.started.pid)
                         session.peer = peer.bytes
                         session.started = reply.started
+                        session.steers = reply.steers
                         if reply.tools:
                             session.tools = reply.tools  # Before `ready`: whoever waits on it reads them.
                         session.ready.set()
@@ -1800,6 +1859,10 @@ class Daemon:
                             # page drops its streamed rows when that entry lands, so the delta must follow it.
                             chunk = StreamChunk(turn=reply.id, event=reply.event)
                             await self._publish(events.stream_topic(route.session), chunk.model_dump_json().encode())
+                case Done() | Failure() if (waiter := self._waiting.get(reply.id)) is not None:
+                    if waiter.session == name:
+                        waiter.reply = reply
+                        waiter.answered.set()
                 case Done() | Failure():
                     if (route := self._routes.pop(reply.id, None)) is not None:
                         # The reply tells its client the turn is over: a prompt sent on it found the turn still

@@ -885,7 +885,7 @@
         running = now;
         queued = status.queued;
         parent = status.parent ?? null;
-        steers = status.kind === "native" || status.kind === "claude-tty";
+        steers = status.kind === "native" || status.kind === "claude-tty" || status.kind === "claude-sdk";
         moveRequest = status.directory_request;
       },
       () => undefined,

@@ -96,6 +96,16 @@ class Cancel(_Request):
     """When set, cancel only this turn. The worker rejects a stale review instead of cancelling newer work."""
 
 
+class Steer(_Request):
+    """Daemon to worker only: messages for the running `turn`, rendered as `text`. Done means the engine took them;
+    a Failure leaves them to the turn's end. Any client that sends it is refused."""
+
+    op: Literal["steer"] = "steer"
+    session: str
+    turn: str
+    text: str
+
+
 class CompactSession(_Request):
     """Summarize the session's history into a digest, outside a turn; the worker records a `compacted` lifecycle."""
 
@@ -606,6 +616,7 @@ type Request = Annotated[
     | ListSessions
     | Prompt
     | Cancel
+    | Steer
     | CompactSession
     | StartSession
     | StopSession
@@ -1172,6 +1183,8 @@ class Hello(_Message):
     started: Started
     tools: list[SessionTool] = Field(default_factory=list[SessionTool])
     """The agent's tools, for backends that know them at start (native). Empty keeps what the daemon holds."""
+    steers: bool = False
+    """The backend takes interrupting messages into a running turn when the daemon sends them (`Steer`)."""
 
 
 class ToolsReported(_Message):

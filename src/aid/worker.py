@@ -27,6 +27,7 @@ from aid.backends.base import (
     HookBackend,
     PermissionBackend,
     ScreenBackend,
+    SteerBackend,
     ToolPolicyBackend,
     WatchBackend,
 )
@@ -50,6 +51,7 @@ from aid.protocol import (
     Prompt,
     SetPermissions,
     StartFailed,
+    Steer,
     StopSession,
     ToolsReported,
     decode_request,
@@ -118,7 +120,9 @@ async def serve(
             tg = await stack.enter_async_context(anyio.create_task_group())
             worker = _Worker(sock, backend, tg)
             worker.reported = backend.session_tools() if isinstance(backend, ToolPolicyBackend) else []
-            await worker.send(Hello(started=backend.started(), tools=worker.reported))
+            await worker.send(
+                Hello(started=backend.started(), tools=worker.reported, steers=isinstance(backend, SteerBackend))
+            )
             tg.start_soon(worker.serve_hooks, hook_sock)
             if isinstance(backend, FollowingBackend):
                 tg.start_soon(worker.follow, backend)
@@ -245,6 +249,8 @@ class _Worker:
                         continue
                     await self._backend.cancel()
                     await self.send(Done(id=request.id))
+                case Steer():
+                    self._tg.start_soon(self._steer, request)
                 case CompactSession():
                     if self._busy:
                         await self.send(Failure(id=request.id, code="busy", message="a prompt is running"))
@@ -287,6 +293,19 @@ class _Worker:
                     return
                 case _:
                     await self.send(Failure(id=request.id, code="unsupported", message=f"worker cannot {request.op}"))
+
+    async def _steer(self, request: Steer) -> None:
+        """Done only when the engine took the text; every refusal leaves the messages to the turn's end."""
+        taken = False
+        if request.turn == self._turn and isinstance(self._backend, SteerBackend):
+            try:
+                taken = await self._backend.steer(request.text)
+            except Exception:
+                log.exception("steer_failed")
+        if taken:
+            await self.send(Done(id=request.id))
+        else:
+            await self.send(Failure(id=request.id, code="not_steered", message="the running turn took no messages"))
 
     async def _hook(self, backend: HookBackend, request: Hook) -> None:
         await self.send(await self._answer_hook(backend, request))

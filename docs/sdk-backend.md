@@ -36,6 +36,35 @@ message per line.
   change or a dead process starts a new one with `--resume`. Remote Control
   is enabled once per process.
 
+## Messages into a running turn
+
+Measured 2026-12-14, 2.1.346, Haiku (`claude -p` stream-json, a Bash `sleep`
+running when the second `user` line arrives):
+
+- A `user` line written mid-turn joins the running turn at its next model
+  request: one `result` answers both. `priority` `next` (t3code's steer)
+  behaves the same; `now` cancels the running tool ("Error calling tool
+  (Bash): interrupt"), ends that turn and starts one on the message.
+- A line that arrives after the last model request runs as a turn of its own
+  right after the `result`: a second `system init` and `result`.
+- A `uuid` on the `user` line gets `command_lifecycle` lines
+  (`command_uuid`, `state` `queued` → `started` → `completed`; also
+  `cancelled`, `discarded`, `refused`), no `--replay-user-messages` needed.
+  The prompt's `completed` comes after its `result`. Each `result` lists
+  `user_message_uuids`. `system init` advertises `msg_lifecycle_v1` among
+  `capabilities`.
+- A plain interrupt answers `still_queued` with the queued message's uuid,
+  ends the turn (`error_during_execution`, the prompt `cancelled`), then runs
+  the message as a turn of its own. `cancel_queued: true` drops it instead
+  (`cancelled` lifecycle, listed under `cancelled`).
+
+aid stamps every `user` line with a uuid and ends a prompt at a `result` once
+each line it wrote is terminal, so a late message is read as part of the
+prompt and the next prompt never reads its lines. The daemon hands a running
+turn its interrupting messages (`Steer`) only once the process has reported a
+lifecycle line; Stop is the plain interrupt, so a taken message still gets
+its answer, as a native session's inbox does after Stop.
+
 ## Permissions
 
 `--permission-mode`: acceptEdits, bypassPermissions, default, dontAsk, plan

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -63,6 +64,10 @@ STDERR_FILE: Final = "claude-stderr.log"
 
 INTERRUPT_GRACE: Final = 10.0
 """Seconds an interrupted turn has to reach its `result` before aid kills the process."""
+
+TERMINAL_STATES: Final = frozenset({"completed", "cancelled", "discarded", "refused", "unsent"})
+"""`command_lifecycle` states after which a user message starts no Claude turn (2.1.346; t3code reads the same set).
+`unsent` is aid's own: the write failed."""
 
 STOP_GRACE: Final = 5.0
 """Seconds a process has to exit on closed stdin when the session stops, before aid kills it."""
@@ -129,6 +134,9 @@ class _SdkLine(TranscriptEntry):
     request: _ToolPrompt | None = None
     response: _ControlAnswer | None = None
     result: JsonValue = None
+    command_uuid: str = ""
+    """A `command_lifecycle` line's user message, by the uuid aid gave it."""
+    state: str = ""
 
 
 def sdk_argv(spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None = None) -> list[str]:
@@ -177,6 +185,33 @@ class _Claude:
     """stdout read past the last whole line."""
     remote_sent: bool = False
     turns: int = 0
+    lifecycle: bool = False
+    """It reports `command_lifecycle` for the user messages aid writes (msg_lifecycle_v1): a turn ends only when
+    each is terminal, and a running turn may take more."""
+    commands: dict[str, str] = field(default_factory=dict[str, str])
+    """The running aid turn's user messages, by uuid: the last lifecycle state each reached."""
+
+    def settled(self) -> bool:
+        """Whether no user message aid wrote can start another Claude turn."""
+        return not self.lifecycle or all(state in TERMINAL_STATES for state in self.commands.values())
+
+    async def send_user(self, text: str) -> None:
+        """Write a user message stamped with a uuid. Registered before the write: a reader checking `settled`
+        meanwhile must see it, or a turn could end with the message still to run."""
+        ident = str(uuid.uuid4())
+        self.commands[ident] = "written"
+        try:
+            await self.send(
+                {
+                    "type": "user",
+                    "uuid": ident,
+                    "message": {"role": "user", "content": text},
+                    "parent_tool_use_id": None,
+                }
+            )
+        except BaseException:
+            self.commands[ident] = "unsent"
+            raise
 
     async def send(self, message: dict[str, JsonValue]) -> None:
         if self.process.stdin is None:
@@ -219,6 +254,9 @@ class ClaudeSdkBackend:
         self._turn: anyio.CancelScope | None = None
         """The running turn's read scope: `cancel` gives it a deadline after the interrupt."""
         self._interrupted = False
+        """The running turn was interrupted: it ends `cancelled`, whatever ran after."""
+        self._interrupting = False
+        """An interrupt waits for its `result`, under `INTERRUPT_GRACE`."""
         self._rc_id: str | None = None
         """The pending Remote Control enable's request id; its control_response carries the bridge URLs."""
         self._streamed = False
@@ -249,9 +287,10 @@ class ClaudeSdkBackend:
         chunks: list[str] = []
         stop_reason: str | None = None
         self._interrupted = False
-        self._turn = anyio.CancelScope()
+        self._interrupting = False
+        self._turn = scope = anyio.CancelScope()
         try:
-            with self._turn:
+            with scope:
                 claude, line = await self._begin_turn(text)
 
                 async def respond(request_id: str, allow: bool) -> None:
@@ -265,12 +304,24 @@ class ClaudeSdkBackend:
                         }
                     )
 
-                while (stop_reason := await self._handle_line(line, emit, chunks, respond)) is None:
+                # A turn ends at a `result` once every message aid wrote is terminal: one that came too late for
+                # the last model request runs as another Claude turn, read here as part of this one.
+                reason: str | None = None
+                while True:
+                    if (got := await self._handle_line(line, emit, chunks, respond)) is not None:
+                        reason = got
+                        if self._interrupting:
+                            # Interrupted: what still runs is messages it took, which get their full time.
+                            self._interrupting = False
+                            scope.deadline = math.inf
+                    if reason is not None and claude.settled():
+                        stop_reason = reason
+                        break
                     next_line = await claude.line()
                     if next_line is None:
                         # An exit with no `result`: a clean one ends the turn, any other fails it.
                         await self._ended(claude)
-                        stop_reason = "end_turn"
+                        stop_reason = reason or "end_turn"
                         break
                     line = next_line
         finally:
@@ -282,6 +333,7 @@ class ClaudeSdkBackend:
                 await self._stop(kill=True)
         if self._interrupted:
             stop_reason = "cancelled"
+        self._interrupting = False
         return Output(output="".join(chunks), stop_reason=stop_reason or "cancelled")
 
     async def cancel(self) -> None:
@@ -290,20 +342,36 @@ class ClaudeSdkBackend:
         turn stops reading and the process is killed."""
         self._waits.cancel_all()
         turn, claude = self._turn, self._claude
-        if turn is None or claude is None or self._interrupted:
+        if turn is None or claude is None or self._interrupting:
             return
-        self._interrupted = True
+        self._interrupted = self._interrupting = True
         turn.deadline = anyio.current_time() + INTERRUPT_GRACE
         with contextlib.suppress(OSError, anyio.BrokenResourceError, anyio.ClosedResourceError):
             await claude.send(
                 {"type": "control_request", "request_id": uuid.uuid4().hex, "request": {"subtype": "interrupt"}}
             )
 
+    async def steer(self, text: str) -> bool:
+        """Write `text` into the running turn. Claude takes it at its next model request, or runs it as a turn of
+        its own right after `result`, which this turn still reads (measured 2.1.346). Only once the process has
+        shown it reports `command_lifecycle`: without that, the turn's end could not tell. A plain interrupt keeps
+        a written message and runs it after the cancelled work, as a native session's Stop leaves its inbox."""
+        claude = self._claude
+        if self._turn is None or claude is None or not claude.lifecycle or self._interrupting:
+            return False
+        try:
+            await claude.send_user(text)
+        except OSError, anyio.BrokenResourceError, anyio.ClosedResourceError:
+            log.warning("sdk_steer_unsent", exc_info=True)
+            return False
+        return True
+
     async def aclose(self) -> None:
         await self._stop(kill=False)
 
     async def _begin_turn(self, text: str) -> tuple[_Claude, str]:
-        """Send the turn's user line and read the turn's first line, which is `system init` (measured 2.1.330).
+        """Send the turn's user line and read the turn's first line: `system init` (2.1.330), or the message's
+        `command_lifecycle` `queued` (2.1.346). The last turn read through its own lifecycle lines, so none is stale.
 
         A process that served earlier turns may have died idle, unseen until now: EOF or a broken pipe before that
         first line means the turn never began, so it goes once more to a new process resuming the session."""
@@ -311,9 +379,10 @@ class ClaudeSdkBackend:
             claude = await self._claude_for_turn()
             served = claude.turns > 0
             claude.turns += 1
+            claude.commands.clear()
             first: str | None = None
             with contextlib.suppress(OSError, anyio.BrokenResourceError, anyio.ClosedResourceError):
-                await claude.send({"type": "user", "message": {"role": "user", "content": text}})
+                await claude.send_user(text)
                 if not claude.remote_sent:
                     claude.remote_sent = True
                     self._rc_id = uuid.uuid4().hex
@@ -449,6 +518,12 @@ class ClaudeSdkBackend:
             case "control_request":
                 if message.request is not None and message.request.subtype == "can_use_tool":
                     await self._answer_tool(message.request_id, message.request, emit, respond)
+                return None
+            case "command_lifecycle":
+                claude = self._claude
+                if claude is not None and message.command_uuid in claude.commands:
+                    claude.lifecycle = True
+                    claude.commands[message.command_uuid] = message.state
                 return None
             case "control_response":
                 if message.response is not None:

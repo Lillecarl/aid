@@ -10,7 +10,7 @@ import zmq
 import aid
 from aid.control import authorize
 from aid.daemon import Daemon
-from aid.messaging import ARRIVED, render_message, wake_prompt
+from aid.messaging import ARRIVED, arrived, render_message, wake_prompt
 from aid.protocol import (
     AidError,
     Delivery,
@@ -22,13 +22,16 @@ from aid.protocol import (
     QueuedMessage,
     SessionStatus,
     Started,
+    Steer,
     TextDelta,
+    ToolCall,
     TurnError,
     WithdrawMessage,
     Withdrawn,
 )
-from aid.spec import McpHttp, PermissionMode
+from aid.spec import ClaudeSdkSpec, McpHttp, PermissionMode
 from tests.conftest import acp_spec, py_spec
+from tests.test_claude_sdk import FAKE_CLAUDE
 from tests.test_coding import plan
 
 if TYPE_CHECKING:
@@ -128,6 +131,45 @@ async def test_a_message_waits_for_the_running_turn(daemon: Paths, tmp_path: Pat
     assert Output(output="waiting", stop_reason="cancelled") in items
     woken = f"echo: {wake_prompt([MessageEntry(sender=None, text='queued')])}"
     assert items[-1] == Output(output=woken, stop_reason="end_turn")
+
+
+async def test_a_claude_sdk_turn_takes_a_message_while_it_runs(daemon: Paths, tmp_path: Path) -> None:
+    """The daemon hands an interrupting message to a running claude-sdk turn (`Steer`); Claude answers it in that
+    turn, and nothing is left for a wake turn after it."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    stdin_log = tmp_path / "stdin.log"
+    env = {"FAKE_CLAUDE_ARGV": str(tmp_path / "argv.log"), "FAKE_CLAUDE_STDIN": str(stdin_log)}
+    spec = ClaudeSdkSpec(
+        cwd=str(tmp_path), model="haiku", command=[str(fake)], env={**env, "FAKE_CLAUDE_MODE": "steer"}, aid_tools=False
+    )
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            session = await client.create("sdk", spec)
+            outputs: list[Output] = []
+            async for event in session.stream("run sleep"):
+                if isinstance(event, ToolCall):
+                    await client.send_message("sdk", "also this")
+                if isinstance(event, Output):
+                    outputs.append(event)
+            status = await session.status()
+    assert outputs == [Output(output="both", stop_reason="end_turn")]
+    assert status.queued == [] and not status.busy
+    # The fake logs through sh's `read`, which drops backslashes: `\n` arrives as `n`.
+    users = [json.loads(line) for line in stdin_log.read_text().splitlines() if '"type": "user"' in line]
+    assert [user["message"]["content"] for user in users] == [
+        "run sleep",
+        arrived([MessageEntry(sender=None, text="also this")]).replace("\n", "n"),
+    ]
+
+
+async def test_only_the_daemon_steers(daemon: Paths) -> None:
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            with pytest.raises(AidError) as refused:
+                await client.call(Steer(session="nobody", turn="t", text="x"))
+    assert refused.value.code == "forbidden"
 
 
 async def test_a_message_wakes_a_native_session(daemon: Paths, tmp_path: Path) -> None:

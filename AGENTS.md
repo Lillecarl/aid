@@ -387,8 +387,11 @@ on reusable decisions and current boundaries; put long investigations and dated 
   plugins never pass a caller's id through unchecked.
 - Messages: `SendMessage` → recipient's history + inbox. `Delivery`: `interrupt` (default) or `wait_for_turn`.
   A native turn takes waiting interrupts before each model request after its first (`ReceiveMessages`, wait 0;
-  `ARRIVED`, skipped by `open_turn`); the rest, and ACP and claude-sdk sessions, get a daemon-started wake turn after
-  the running turn (claude -p queues stdin lines until its turn ends: measured 2.1.309); interactive Claude gets a
+  `ARRIVED`, skipped by `open_turn`). A backend that steers (`SteerBackend`, `Hello.steers`: claude-sdk) gets
+  them pushed: `_steer` claims under `_Session.dispatch` (one open claim; wakes take it too), sends `Steer`, and
+  finishes on Done, releases otherwise; claude-sdk writes them as uuid-stamped `user` lines and reads the prompt
+  until every one is terminal (`docs/sdk-backend.md`, 2.1.346). The rest, and ACP, get a daemon-started wake turn
+  after the running turn; interactive Claude gets a
   channel event, `wait_for_turn` held while `working`. A busy session's `ReceiveMessages` claims interrupts only;
   the inbox checkpoint keeps `delivered` seqs past `through`, so out-of-order claims survive a restart. A wake turn has no client (`_Route.client` None).
   `aid.messaging.render_message`: a person's and background reports plain; another session's or a plugin's in

@@ -85,6 +85,16 @@ class CompactionBackend(Backend, Protocol):
 
 
 @runtime_checkable
+class SteerBackend(Backend, Protocol):
+    """A backend whose engine takes messages into its running turn when the daemon hands them over (`Steer`)."""
+
+    async def steer(self, text: str) -> bool:
+        """Give the running turn `text`. True means the engine will act on it, in this turn or one the same prompt
+        reads to its end; False means nothing was sent, and the messages wait for the turn's end."""
+        ...
+
+
+@runtime_checkable
 class PermissionBackend(Backend, Protocol):
     """A backend whose agent can wait on a person's answer to a PermissionRequest."""
 

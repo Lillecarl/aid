@@ -57,6 +57,55 @@ if [ "$FAKE_CLAUDE_MODE" = persist ]; then
   echo "exited on eof" >> "$FAKE_CLAUDE_STDIN"
   exit 0
 fi
+# Lifecycle modes, as claude 2.1.346 reports each user message by the uuid it came with (msg_lifecycle_v1).
+user() {  # the next user line's uuid; other lines (the Remote Control enable, answers) are only logged
+  while read line; do
+    echo "$line" >> "$FAKE_CLAUDE_STDIN"
+    case "$line" in *'"type": "user"'*) echo "$line" | grep -o '"uuid": *"[^"]*"' | cut -d'"' -f4; return ;; esac
+  done
+}
+life() { echo '{"type":"command_lifecycle","command_uuid":"'$1'","state":"'$2'"}'; }
+init='{"type":"system","subtype":"init","session_id":"sess-123","tools":["Bash"]}'
+say() { echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"'$1'"}]}}'; }
+case "$FAKE_CLAUDE_MODE" in
+  steer)  # taken while a tool runs: the same Claude turn answers both
+    p=$(user); life $p queued; life $p started; echo "$init"
+    echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-1","name":"Bash","input":{"command":"sleep 1"}}]}}'
+    s=$(user); life $s queued
+    echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-1","content":"slept"}]}}'
+    life $s started; say "both"
+    echo '{"type":"result","subtype":"success","result":"both"}'
+    life $s completed; life $p completed
+    cat > /dev/null; exit 0 ;;
+  late)  # after the last model request: a Claude turn of its own right after the result, then turns as persist
+    p=$(user); life $p queued; life $p started; echo "$init"; say "first"
+    s=$(user); life $s queued
+    echo '{"type":"result","subtype":"success","result":"first"}'
+    life $p completed; life $s started; echo "$init"; say "second"
+    echo '{"type":"result","subtype":"success","result":"second"}'
+    life $s completed
+    n=1
+    while u=$(user) && [ -n "$u" ]; do
+      n=$((n+1)); life $u queued; life $u started; echo "$init"; say "turn$n"
+      echo '{"type":"result","subtype":"success","result":"turn'$n'"}'; life $u completed
+    done
+    exit 0 ;;
+  steer_stop)  # a plain interrupt keeps the queued message and runs it after the cancelled work
+    p=$(user); life $p queued; life $p started; echo "$init"
+    echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-1","name":"Bash","input":{"command":"sleep 20"}}]}}'
+    s=$(user); life $s queued
+    while read line; do
+      echo "$line" >> "$FAKE_CLAUDE_STDIN"
+      case "$line" in *'"interrupt"'*) break ;; esac
+    done
+    echo '{"type":"result","subtype":"error_during_execution","is_error":true}'
+    life $p cancelled; life $s started; echo "$init"
+    sleep 1  # longer than the test's interrupt grace: the taken message gets its full time
+    say "answered"
+    echo '{"type":"result","subtype":"success","result":"answered"}'
+    life $s completed
+    cat > /dev/null; exit 0 ;;
+esac
 read userline
 echo "$userline" >> "$FAKE_CLAUDE_STDIN"
 echo '{"type":"system","subtype":"init","session_id":"sess-123","tools":["Bash","Read","mcp__aid__send_message"]}'
@@ -476,6 +525,108 @@ async def test_an_unanswered_interrupt_kills_after_its_grace(tmp_path: Path, mon
     assert (output.output, output.stop_reason) == ("working", "cancelled")
     assert again.output == "turn 1"
     assert len(argv_log.read_text().splitlines()) == 2
+
+
+async def steer_when(backend: ClaudeSdkBackend, prompt: str, text: str, ready: anyio.Event) -> tuple[Output, bool]:
+    """Run a prompt, steer `text` into it once `ready` is set: the prompt's output and whether the steer was taken."""
+    outputs: list[Output] = []
+    taken: list[bool] = []
+
+    async def emit(event: SessionEvent) -> None:
+        if isinstance(event, ToolCall | TextDelta):
+            ready.set()
+
+    async def run() -> None:
+        outputs.append(await backend.prompt(prompt, emit))
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run)
+        await ready.wait()
+        taken.append(await backend.steer(text))
+    return outputs[0], taken[0]
+
+
+async def test_a_steer_joins_the_running_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A message steered while a tool runs goes in stamped with a uuid; the turn ends once both are completed."""
+    fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "steer")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+            output, taken = await steer_when(backend, "run sleep", "also this", anyio.Event())
+    assert taken
+    assert (output.output, output.stop_reason) == ("both", "end_turn")
+    [steered] = [json.loads(line) for line in stdin_log.read_text().splitlines() if "also this" in line]
+    assert steered["uuid"]
+
+
+async def test_a_late_steer_is_read_as_part_of_its_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A message that missed the last model request runs as a Claude turn of its own after the `result`: this
+    prompt reads it to its end, so the next prompt's output is its own."""
+    fake, _, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "late")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+
+    async def emit(event: SessionEvent) -> None:
+        pass
+
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+            output, taken = await steer_when(backend, "hello", "one more", anyio.Event())
+            after = await backend.prompt("again", emit)
+    assert taken
+    assert (output.output, output.stop_reason) == ("firstsecond", "end_turn")
+    assert after.output == "turn2"
+
+
+async def test_stop_runs_a_taken_steer_after_the_cancelled_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain interrupt keeps the queued message, as Claude does (2.1.346): the turn reads its answer past the
+    interrupt's grace, and ends cancelled."""
+    fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "steer_stop")
+    monkeypatch.setattr(claude_sdk, "INTERRUPT_GRACE", 0.5)
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    ready = anyio.Event()
+    outputs: list[Output] = []
+
+    async def emit(event: SessionEvent) -> None:
+        if isinstance(event, ToolCall):
+            ready.set()
+
+    async def run() -> None:
+        outputs.append(await backend.prompt("run sleep", emit))
+
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake), state) as backend, anyio.create_task_group() as tg:
+            tg.start_soon(run)
+            await ready.wait()
+            assert await backend.steer("stop and do this")
+            await backend.cancel()
+            assert not await backend.steer("refused while interrupting")
+    assert (outputs[0].output, outputs[0].stop_reason) == ("answered", "cancelled")
+    stdin = stdin_log.read_text()
+    assert '"interrupt"' in stdin
+    assert "cancel_queued" not in stdin
+    assert "refused while interrupting" not in stdin
+
+
+async def test_no_steer_without_lifecycle_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Claude Code that reports no `command_lifecycle` could not show a late message's turn: nothing is sent."""
+    fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "drip")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+            output, taken = await steer_when(backend, "hello", "not sent", anyio.Event())
+    assert not taken
+    assert output.stop_reason == "end_turn"
+    assert "not sent" not in stdin_log.read_text()
 
 
 async def test_one_process_serves_every_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
