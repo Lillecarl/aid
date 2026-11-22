@@ -24,10 +24,11 @@ from pydantic import JsonValue
 
 import aid
 from aid.plugins import ENV_PLUGINS_PATH
-from aid.protocol import Cost, MessageEntry, Usage
+from aid.protocol import Cost, MessageEntry, Usage, Withdrawn
 from aid.spec import PermissionMode, Sandbox
 from tests.browser_harness import (
     expect_chat_text,
+    expect_value,
     open_details,
     open_session,
     seed_acp_session,
@@ -359,6 +360,8 @@ async def test_prompt_ctrl_a_stays_select_all(page: Page, session_daemon: Paths,
 async def test_tool_calls_share_a_row(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
     await seed_session(session_daemon, tmp_path, "tooling", "agents:tool_caller", AID_PLUGINS_PATH=str(AGENT_DIR))
     await open_session(page, "tooling")
+    # The cards' layout, shown each on its own; grouped, a finished run folds (the folding test below).
+    await page.get_by_test_id("tool-view").select_option("each")
     await send_chat(page, "go")
     boxes = page.get_by_test_id("tool-box")
     await boxes.nth(1).wait_for(timeout=TIMEOUT * 1000)
@@ -858,26 +861,30 @@ async def test_a_wide_permission_card_scrolls_nothing_sideways(
     await wait_for_idle(page)
 
 
-async def test_a_running_turn_takes_queued_and_interrupting_messages(
-    page: Page, session_daemon: Paths, tmp_path: Path
-) -> None:
-    """While a turn runs, Send gives way to Steer, Queue and Interrupt. Queue waits for the turn; Interrupt queues and
-    cancels it, so both messages reach the agent as the next turn."""
+async def test_a_running_turn_takes_queued_messages(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
+    """While a turn runs: an empty box offers Stop turn; text goes by the Enter default (here Queue) and waits below
+    the log, where a person withdraws it or stops the turn so the rest goes next."""
     await seed_session(session_daemon, tmp_path, "midturn", "agents:coder", PermissionMode.ASK)
     await open_session(page, "midturn")
     await send_chat(page, json.dumps([["shell", {"command": "true"}]]))
     await page.get_by_test_id("permission-box").wait_for(timeout=TIMEOUT * 1000)
     assert await page.get_by_test_id("chat-send").count() == 0
+    await page.get_by_test_id("chat-stop").wait_for(timeout=TIMEOUT * 1000)
+    await page.get_by_test_id("midturn-default").select_option("queue")
     box = page.get_by_test_id("chat-input")
-    await box.fill("after this turn")
-    await page.get_by_test_id("chat-queue").click()
-    log = page.get_by_test_id("chat-log")
-    await log.get_by_text("From you (queued): after this turn").wait_for(timeout=TIMEOUT * 1000)
-    await box.fill("stop now")
-    await page.get_by_test_id("chat-interrupt").click()
+    queue = page.get_by_test_id("queue")
+    for text in ("never mind", "after this turn"):
+        await box.fill(text)
+        await page.get_by_test_id("chat-midturn").click()
+        await queue.get_by_text(text).wait_for(timeout=TIMEOUT * 1000)
+    taken_back = page.get_by_test_id("queued-message").filter(has_text="never mind")
+    await taken_back.get_by_test_id("withdraw").click()
+    await taken_back.wait_for(state="detached", timeout=TIMEOUT * 1000)
+    await page.get_by_test_id("stop-and-send").click()
     await wait_for_idle(page)
-    for text in ("From a person: after this turn", "From a person: stop now"):
-        await log.get_by_text(text).wait_for(timeout=TIMEOUT * 1000)
+    log = page.get_by_test_id("chat-log")
+    await log.get_by_text("From a person: after this turn").wait_for(timeout=TIMEOUT * 1000)
+    await log.locator(".withdrawn", has_text="never mind").wait_for(timeout=TIMEOUT * 1000)
 
     def woke(entries: list[HistoryEntry]) -> bool:
         kinds = [e.item.type for e in entries]
@@ -889,7 +896,46 @@ async def test_a_running_turn_takes_queued_and_interrupting_messages(
             entries = (await session.history(limit=1000)).entries
             while not woke(entries):
                 entries += (await session.history(after=entries[-1].seq, wait=5)).entries
-    assert [e.item.sender for e in entries if isinstance(e.item, MessageEntry)] == [None, None]
+    messages = [e for e in entries if isinstance(e.item, MessageEntry)]
+    assert [e.item.text for e in messages if isinstance(e.item, MessageEntry)] == ["never mind", "after this turn"]
+    assert Withdrawn(seq=messages[0].seq) in [e.item for e in entries]
+
+
+async def test_a_run_of_finished_tool_calls_folds_into_one_line(
+    page: Page, session_daemon: Paths, tmp_path: Path
+) -> None:
+    await anyio.Path(tmp_path / "notes.txt").write_text("hello\n")
+    await seed_session(session_daemon, tmp_path, "folding", "agents:coder", PermissionMode.ALLOW)
+    await open_session(page, "folding")
+    await send_chat(page, json.dumps([["read", {"path": "notes.txt"}], ["read", {"path": "notes.txt"}]]))
+    await wait_for_idle(page)
+    group = page.get_by_test_id("tool-group")
+    await group.wait_for(timeout=TIMEOUT * 1000)
+    summary = group.locator(":scope > summary")
+    assert await summary.inner_text() == "Read 2 files"
+    assert not await group.get_by_test_id("tool-box").first.is_visible()
+    await summary.click()
+    assert await group.get_by_test_id("tool-box").count() == 2
+    await page.get_by_test_id("tool-view").select_option("each")
+    await group.wait_for(state="detached", timeout=TIMEOUT * 1000)
+    assert await page.get_by_test_id("tool-box").count() == 2
+
+
+async def test_arrow_up_recalls_the_prompts_sent(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
+    await seed_session(session_daemon, tmp_path, "recall", "agents:echo")
+    await open_session(page, "recall")
+    for text in ("first", "second"):
+        await send_chat(page, text)
+    await wait_for_idle(page)
+    box = page.get_by_test_id("chat-input")
+    await box.press("ArrowUp")
+    await expect_value(box, "second")
+    await box.press("ArrowUp")
+    await expect_value(box, "first")
+    await box.press("ArrowDown")
+    await expect_value(box, "second")
+    await box.press("ArrowDown")
+    await expect_value(box, "")
 
 
 async def test_an_edit_request_shows_its_diff_as_lines(page: Page, session_daemon: Paths, tmp_path: Path) -> None:

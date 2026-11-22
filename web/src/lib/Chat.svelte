@@ -11,6 +11,7 @@
     LiveChunk,
     PermissionDecision,
     PermissionRequest,
+    QueuedMessage,
     SessionEvent,
   } from "./api";
   import Attachments from "./Attachments.svelte";
@@ -62,6 +63,8 @@
   const LIVE_LINES = 2000;
   const WINDOW_KEY = "aid.historyWindow";
   const THINKING_KEY = "aid.thinking";
+  const MIDTURN_KEY = "aid.midturn";
+  const TOOLS_KEY = "aid.tools";
 
   let { name, onchange, ondeleted, linked }: Props = $props();
 
@@ -87,6 +90,13 @@
   }
   $effect(() => localStorage.setItem(THINKING_KEY, thinking));
 
+  /** What Enter does with text while a turn runs; Ctrl/Cmd+Enter does the other. */
+  let midturnDefault = $state<"queue" | "steer">(localStorage.getItem(MIDTURN_KEY) === "queue" ? "queue" : "steer");
+  $effect(() => localStorage.setItem(MIDTURN_KEY, midturnDefault));
+  /** Tool calls: a run of them folded into one summary line, or each on its own. */
+  let toolView = $state<"grouped" | "each">(localStorage.getItem(TOOLS_KEY) === "each" ? "each" : "grouped");
+  $effect(() => localStorage.setItem(TOOLS_KEY, toolView));
+
   let rows: Row[] = $state([]);
   let hasOlder = $state(false);
   let hasNewer = $state(false);
@@ -104,6 +114,14 @@
   /** A turn runs, whoever started it: the status's `busy` or `working`. */
   let running = $state(false);
   const turnRuns = $derived(busy || running);
+  /** Messages the session has not read yet, from its status: shown below the log, not where history put them. */
+  let queued = $state<QueuedMessage[]>([]);
+  const queuedSeqs = $derived(new Set(queued.map((q) => q.seq)));
+  /** Seqs of messages their sender took back (`withdrawn` history entries). */
+  const withdrawn = new SvelteSet<number>();
+  /** Whether a running turn takes a message between its steps: native and interactive Claude do; claude-sdk and
+   * ACP read it only after the turn, so Steer would be Queue under another name. */
+  let steers = $state(false);
 
   async function teed(chunk: LiveChunk): Promise<void> {
     if (!chunk.text) return;
@@ -199,6 +217,8 @@
         return [row("assistant", `[Open remote session](${item.session_url})`)];
       case "note":
         return [row("message", `Note from ${item.by ?? "the operator"}: ${item.text}`)];
+      case "withdrawn":
+        return []; // `append` marks its message.
     }
   }
 
@@ -219,6 +239,10 @@
         merge(call, item);
         return;
       }
+    }
+    if (item.type === "withdrawn") {
+      withdrawn.add(item.seq);
+      return;
     }
     if (item.type === "permission_decision") {
       const asked = into.findLast((r) => r.permission?.request.request_id === item.request_id)?.permission;
@@ -257,6 +281,7 @@
   const groups = $derived.by((): FlowGroup[] => {
     const out: FlowGroup[] = [];
     for (const row of rows) {
+      if (row.seq !== undefined && queuedSeqs.has(row.seq)) continue;
       const last = out.at(-1);
       if (flows(row) && last?.flow === true) last.rows.push(row);
       else if (flows(row)) out.push({ flow: true, rows: [row] });
@@ -264,6 +289,43 @@
     }
     return out;
   });
+
+  const TOOL_VERBS: Record<string, [string, string]> = {
+    execute: ["ran a command", "ran N commands"],
+    read: ["read a file", "read N files"],
+    edit: ["edited a file", "edited N files"],
+    delete: ["deleted a file", "deleted N files"],
+    move: ["moved a file", "moved N files"],
+    search: ["searched once", "searched N times"],
+    fetch: ["fetched a page", "fetched N pages"],
+  };
+
+  /** One line for a run of tool calls, as "Ran 2 commands, read 3 files". */
+  function toolSummary(group: Row[]): string {
+    const counts = new Map<string, number>();
+    for (const row of group) {
+      if (!row.tool) continue;
+      const kind = row.tool.kind !== null && row.tool.kind in TOOL_VERBS ? row.tool.kind : "other";
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+    const parts = [...counts].map(([kind, n]) => {
+      const [one, many] = TOOL_VERBS[kind] ?? ["made another call", "made N other calls"];
+      return n === 1 ? one : many.replace("N", String(n));
+    });
+    const line = parts.join(", ");
+    return line.charAt(0).toUpperCase() + line.slice(1);
+  }
+
+  /** A run folds when it has two calls or more, all completed, and no request waits on a person: a running call,
+   * a failure and a question stay in view. */
+  function folds(group: Row[]): boolean {
+    if (toolView !== "grouped" || group.filter((r) => r.tool).length < 2) return false;
+    return !group.some(
+      (r) =>
+        (r.permission !== undefined && r.permission.decision === null) ||
+        (r.tool !== undefined && r.tool.status !== "completed"),
+    );
+  }
 
   /** Keep the view where it is while rows are added or removed above it. */
   async function keepingPosition(change: () => void): Promise<void> {
@@ -429,10 +491,16 @@
     return btoa(binary);
   }
 
-  /** How text typed during a turn goes: after it (`queue`), into it (`steer`), or instead of it (`interrupt`: queued,
-   * then the turn cancelled, so the message is the next thing the agent reads). */
-  type Midturn = "queue" | "steer" | "interrupt";
-  const MIDTURN_LABEL: Record<Midturn, string> = { queue: "queued", steer: "steering", interrupt: "interrupting" };
+  /** What text typed during a turn does: waits for its end (`queue`), or goes into it between its steps (`steer`). */
+  type Midturn = "queue" | "steer";
+  const other = (mode: Midturn): Midturn => (mode === "queue" ? "steer" : "queue");
+  /** What the send button does with text now, or with the opposite modifier held. */
+  const midturnAction = (opposite: boolean): Midturn =>
+    steers ? (opposite ? other(midturnDefault) : midturnDefault) : "queue";
+
+  function failed(e: unknown): void {
+    rows.push({ key: `l${liveCount++}`, kind: "error", local: true, text: e instanceof Error ? e.message : String(e) });
+  }
 
   async function midturn(mode: Midturn): Promise<void> {
     const said = text.trim();
@@ -440,26 +508,83 @@
     text = "";
     try {
       await api.message(name, said, mode === "steer" ? "interrupt" : "wait_for_turn");
-      // Shown until history brings the recorded message.
-      rows.push({ key: `l${liveCount++}`, kind: "message", text: `From you (${MIDTURN_LABEL[mode]}): ${said}` });
       await toBottom();
-      if (mode === "interrupt") await api.control(name, "cancel");
     } catch (e) {
       if (text === "") text = said;
-      rows.push({ key: `l${liveCount++}`, kind: "error", local: true, text: e instanceof Error ? e.message : String(e) });
+      failed(e);
     }
   }
 
-  async function send(event?: SubmitEvent): Promise<void> {
+  async function withdraw(message: QueuedMessage): Promise<boolean> {
+    try {
+      await api.withdraw(name, message.seq);
+      return true;
+    } catch (e) {
+      failed(e); // Most often read in the meantime.
+      return false;
+    }
+  }
+
+  /** Back into the composer, ahead of whatever is typed there; sent again from there. */
+  async function editQueued(message: QueuedMessage): Promise<void> {
+    if (await withdraw(message)) text = text.trim() ? `${message.text}\n\n${text}` : message.text;
+  }
+
+  /** Into the running turn now, rather than after it. */
+  async function steerQueued(message: QueuedMessage): Promise<void> {
+    if (!(await withdraw(message))) return;
+    try {
+      await api.message(name, message.text, "interrupt");
+    } catch (e) {
+      failed(e);
+    }
+  }
+
+  async function stopTurn(): Promise<void> {
+    try {
+      await api.control(name, "cancel");
+    } catch (e) {
+      failed(e);
+    }
+  }
+
+  // Arrow Up in an empty prompt box walks back through the prompts in the log, Arrow Down forward; an edit ends it.
+  let recalled = $state<{ index: number; text: string } | null>(null);
+
+  function recall(event: KeyboardEvent, area: HTMLTextAreaElement): boolean {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return false;
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+    const walking = recalled !== null && recalled.text === text;
+    if (!walking && text !== "") return false;
+    const firstLine = !area.value.slice(0, area.selectionStart).includes("\n");
+    const lastLine = !area.value.slice(area.selectionEnd).includes("\n");
+    if ((event.key === "ArrowUp" && !firstLine) || (event.key === "ArrowDown" && (!walking || !lastLine))) return false;
+    const prompts = rows.filter((r) => r.kind === "user").map((r) => r.text);
+    const index = (walking ? recalled!.index : prompts.length) + (event.key === "ArrowUp" ? -1 : 1);
+    if (index < 0) return true;
+    event.preventDefault();
+    if (index >= prompts.length) {
+      recalled = null;
+      text = "";
+      return true;
+    }
+    const prompt = prompts[index] ?? "";
+    recalled = { index, text: prompt };
+    text = prompt;
+    return true;
+  }
+
+  async function send(event?: SubmitEvent, opposite = false): Promise<void> {
     event?.preventDefault();
     const prompt = text.trim();
+    recalled = null;
     if (prompt.startsWith("/")) {
       text = "";
       await slash(prompt);
       return;
     }
     if (turnRuns) {
-      await midturn("steer");
+      await midturn(midturnAction(opposite));
       return;
     }
     if (prompt === "" && attached.length === 0) return;
@@ -607,6 +732,7 @@
     if (event.isComposing || event.keyCode === 229) return;
     const area = event.currentTarget as HTMLTextAreaElement;
     if (editLine(event, area)) return;
+    if (recall(event, area)) return;
     if (slashOpen) {
       const selected = slashMatches[Math.min(slashSel, slashMatches.length - 1)];
       if (selected === undefined) return;
@@ -643,7 +769,7 @@
     if (event.key !== "Enter") return;
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault();
-      void send();
+      void send(undefined, true);
     } else if (event.altKey) {
       event.preventDefault();
       newline(area);
@@ -715,6 +841,8 @@
         const now = status.busy || status.working;
         if (running && !now) live = null;
         running = now;
+        queued = status.queued;
+        steers = status.kind === "native" || status.kind === "claude-tty";
         moveRequest = status.directory_request;
       },
       () => undefined,
@@ -756,12 +884,33 @@
       <option value="collapsed">Collapsed</option>
     </select>
   </label>
+  <label title="A run of finished tool calls folds into one line that opens to show them.">
+    Tools
+    <select data-testid="tool-view" bind:value={toolView}>
+      <option value="grouped">Grouped</option>
+      <option value="each">Each</option>
+    </select>
+  </label>
+  {#if steers}
+    <label title="What Enter does with text while a turn runs; Ctrl+Enter (⌘+Enter) does the other.">
+      While working, Enter
+      <select data-testid="midturn-default" bind:value={midturnDefault}>
+        <option value="steer">steers</option>
+        <option value="queue">queues</option>
+      </select>
+    </label>
+  {/if}
   <button type="button" data-testid="fold-all" onclick={foldAll}>Fold all</button>
   <button type="button" data-testid="unfold-all" onclick={() => folded.clear()}>Unfold all</button>
 </div>
 {#snippet rowview(row: Row)}
   {#if FOLDABLE.has(row.kind)}
-    <div class="{row.kind} foldable" class:folded={folded.has(row.key)} data-testid="chat-row"
+    <div
+      class="{row.kind} foldable"
+      class:folded={folded.has(row.key)}
+      class:withdrawn={row.seq !== undefined && withdrawn.has(row.seq)}
+      title={row.seq !== undefined && withdrawn.has(row.seq) ? "Withdrawn before the session read it" : undefined}
+      data-testid="chat-row"
       ><button
         type="button"
         class="fold"
@@ -804,7 +953,14 @@
 <div class="log" data-testid="chat-log" bind:this={log} {onscroll} {onwheel}>
   {#if hasOlder}<div class="more">{loading ? "Loading…" : "Scroll up for older entries"}</div>{/if}
   {#each groups as group (group.flow ? group.rows[0]?.key : group.row.key)}
-    {#if group.flow}
+    {#if group.flow && folds(group.rows)}
+      <details class="toolgroup" data-testid="tool-group">
+        <summary>{toolSummary(group.rows)}</summary>
+        <div class="flow" data-testid="flow-row">
+          {#each group.rows as row (row.key)}{@render rowview(row)}{/each}
+        </div>
+      </details>
+    {:else if group.flow}
       <div class="flow" data-testid="flow-row">
         {#each group.rows as row (row.key)}{@render rowview(row)}{/each}
       </div>
@@ -815,6 +971,40 @@
     {#if !loading}<div class="more">No history yet.</div>{/if}
   {/each}
   {#if hasNewer}<div class="more">{loading ? "Loading…" : "Scroll down for newer entries"}</div>{/if}
+  {#if queued.length && !hasNewer}
+    <div class="queue" data-testid="queue">
+      {#each queued as message (message.seq)}
+        <div class="queued" data-testid="queued-message">
+          <span class="how"
+            >{message.sender === null ? "You" : message.sender} ({message.delivery === "interrupt" && steers
+              ? "steering"
+              : "queued"}):</span
+          >
+          <span class="text">{message.text}</span>
+          {#if message.sender === null}
+            <span class="actions">
+              {#if steers && message.delivery !== "interrupt" && turnRuns}
+                <button type="button" title="Send it into the running turn now" onclick={() => steerQueued(message)}
+                  >Steer now</button
+                >
+              {/if}
+              <button type="button" title="Take it back into the prompt box" onclick={() => editQueued(message)}
+                >Edit</button
+              >
+              <button type="button" data-testid="withdraw" title="Take it back unsent" onclick={() => withdraw(message)}
+                >Withdraw</button
+              >
+            </span>
+          {/if}
+        </div>
+      {/each}
+      {#if turnRuns}
+        <button type="button" data-testid="stop-and-send" title="Stop the running turn; these go next" onclick={stopTurn}
+          >Stop turn and send these</button
+        >
+      {/if}
+    </div>
+  {/if}
   {#if live !== null && !hasNewer}
     <details class="live" data-testid="live-output" open>
       <summary>Live output <span class="gist">{live.text.trimEnd().split("\n").at(-1)}</span></summary>
@@ -870,27 +1060,24 @@
   <textarea data-testid="chat-input" bind:value={text} onkeydown={keydown} onpaste={pasted} rows="4" placeholder={touchOnly ? "Prompt" : "Prompt (Enter sends, Shift+Enter or Ctrl+J for a new line, /help for commands)"}></textarea>
   <div class="buttons">
     <div class="group">
-      {#if turnRuns}
-        <button
-          type="submit"
-          data-testid="chat-steer"
-          disabled={attached.length > 0}
-          title="Into the running turn, between its steps (Enter). Engines that cannot take it there read it right after the turn."
-          >Steer</button
+      {#if turnRuns && text.trim() === "" && attached.length === 0}
+        <button type="button" class="stop" data-testid="chat-stop" onclick={stopTurn} title="Stop the running turn"
+          >Stop turn</button
         >
+      {:else if turnRuns}
         <button
           type="button"
-          data-testid="chat-queue"
+          data-testid="chat-midturn"
           disabled={attached.length > 0}
-          onclick={() => midturn("queue")}
-          title="After the running turn ends, as a turn of its own">Queue</button
-        >
-        <button
-          type="button"
-          data-testid="chat-interrupt"
-          disabled={attached.length > 0}
-          onclick={() => midturn("interrupt")}
-          title="Cancel the running turn and send this instead">Interrupt</button
+          onclick={(e) => midturn(midturnAction(e.ctrlKey || e.metaKey))}
+          title={attached.length > 0
+            ? "Attachments go with a prompt: send once the turn ends"
+            : !steers
+              ? "This engine reads messages after its turn: it waits below the log until then"
+              : midturnAction(false) === "steer"
+                ? "Into the running turn, between its steps (Enter). Ctrl+click or Ctrl+Enter queues it instead."
+                : "After the running turn, as the next thing it reads (Enter). Ctrl+click or Ctrl+Enter steers it in now."}
+          >{midturnAction(false) === "steer" ? "Steer" : "Queue"}</button
         >
       {:else}
         <button type="submit" data-testid="chat-send">Send</button>
@@ -924,9 +1111,6 @@
       {/if}
     </div>
     <div class="group session" aria-label="Session">
-      <button type="button" onclick={() => control("cancel")} disabled={!turnRuns} title="Cancel the running turn"
-        >Cancel turn</button
-      >
       <button type="button" onclick={() => control("stop")} title="Stop the session's agent process">Stop</button>
       <button type="button" class="danger" onclick={() => control("delete")} title="Delete the session and its history"
         >Delete</button
@@ -936,6 +1120,42 @@
 </form>
 
 <style>
+  .queue {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.3rem;
+    margin: 0.4rem 0;
+  }
+  .queued {
+    align-self: stretch;
+    border: 1px dashed var(--line);
+    border-radius: 0.3rem;
+    padding: 0.4rem 0.6rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .queued .how {
+    color: var(--muted);
+    margin-right: 0.4em;
+  }
+  .queued .actions {
+    display: inline-flex;
+    gap: 0.3rem;
+    margin-left: 0.6em;
+  }
+  .withdrawn {
+    text-decoration: line-through;
+    opacity: 0.6;
+  }
+  .toolgroup > summary {
+    cursor: pointer;
+    color: var(--muted);
+    padding: 0.2rem 0;
+  }
+  .stop {
+    border-color: var(--bad);
+  }
   .attached {
     display: flex;
     flex-wrap: wrap;

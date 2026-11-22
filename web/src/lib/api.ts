@@ -415,6 +415,11 @@ export async function message(name: string, text: string, delivery: Delivery): P
   await call({ op: "message", to: name, text, delivery });
 }
 
+/** Take back your message at history `seq` before the session reads it. */
+export async function withdraw(name: string, seq: number): Promise<void> {
+  await call({ op: "withdraw", session: name, seq });
+}
+
 /** Send a prompt and call `onEvent` for each event of the answer. */
 export async function prompt(
   name: string,

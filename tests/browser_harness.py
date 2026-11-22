@@ -131,6 +131,13 @@ async def send_chat(page: Page, text: str) -> None:
     await box.press("Enter")
 
 
+async def expect_value(field: Locator, value: str) -> None:
+    """Wait for an input's value: the page sets it after a key handler runs."""
+    if expect is None:
+        pytest.skip("playwright is not installed")
+    await expect(field).to_have_value(value, timeout=TIMEOUT * 1000)
+
+
 async def wait_for_idle(page: Page) -> None:
     """Wait for the running turn to end: the Send button enables when the page is no longer busy. Asserts
     through the button's state, never page JavaScript: the CSP forbids eval."""
