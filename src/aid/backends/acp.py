@@ -33,6 +33,9 @@ from acp.schema import (
     SessionConfigOptionSelect,
     SessionInfoUpdate,
     SessionNotification,
+    SessionUpdateCompactionSummaryChunk,
+    SessionUpdateCompactionUpdate,
+    SessionUpdateNotice,
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
@@ -108,6 +111,9 @@ SessionUpdate = (
     | ConfigOptionUpdate
     | SessionInfoUpdate
     | UsageUpdate
+    | SessionUpdateNotice
+    | SessionUpdateCompactionUpdate
+    | SessionUpdateCompactionSummaryChunk
 )
 
 _ALLOW_KINDS = ("allow_once", "allow_always")
@@ -376,7 +382,9 @@ class AcpBackend:
     async def _send_prompt(self, text: str, events: MemoryObjectSendStream[SessionEvent]) -> PromptResponse:
         self._events = self._client.events = events
         try:
-            return await self._conn.prompt(session_id=self._session_id, prompt=[acp.text_block(text)])
+            return await self._conn.prompt(
+                session_id=self._session_id, prompt=[TextContentBlock(type="text", text=text)]
+            )
         finally:
             self._client.waits.cancel_all()
             self._events = self._client.events = None

@@ -12,6 +12,7 @@ import acp
 import anyio
 from acp.schema import (
     AgentCapabilities,
+    AgentMessageChunk,
     AllowedOutcome,
     Cost,
     Implementation,
@@ -76,7 +77,9 @@ class FakeAgent:
         return LoadSessionResponse(config_options=[model_option()])
 
     async def say(self, session_id: str, text: str) -> None:
-        await self.conn.session_update(session_id=session_id, update=acp.update_agent_message_text(text))
+        await self.conn.session_update(
+            session_id=session_id, update=AgentMessageChunk(content=TextContentBlock(type="text", text=text))
+        )
 
     async def ask_raw(self, session_id: str, *, name: str, title: str) -> str:
         """A permission request as claude-agent-acp sends it: `toolCall.name` is outside the schema, so the typed
