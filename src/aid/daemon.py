@@ -110,6 +110,7 @@ from aid.protocol import (
     ToolsReported,
     TurnEvent,
     Usage,
+    WithdrawMessage,
     WorkOutput,
     decode_reply,
     decode_request,
@@ -326,6 +327,7 @@ class _Session:
             running=self.running,
             busy=self.turn is not None,
             pending=len(self.inbox),
+            queued=self.inbox.queued(),
             pid=self.handle.pid if self.handle is not None and self.running else None,
             cwd=self.spec.cwd,
             runs=runs,
@@ -977,6 +979,9 @@ class Daemon:
                 return Done(id=request.id)
             case SetTags():
                 await self._set_tags(self._session(request.session), request.tags)
+                return Done(id=request.id)
+            case WithdrawMessage():
+                await self._session(request.session).inbox.withdraw(request.seq, uuid.uuid4().hex)
                 return Done(id=request.id)
             case AppendNote():
                 session = self._session(request.session)

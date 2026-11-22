@@ -88,6 +88,7 @@ export type HistoryItem =
   | Started
   | Lifecycle
   | Note
+  | Withdrawn
   | TextDelta
   | ThoughtDelta
   | ToolCall
@@ -122,6 +123,7 @@ export type PageRequest =
   | GetLive
   | Prompt
   | PersonMessage
+  | WithdrawMessage
   | Cancel
   | CompactSession
   | AnswerPermission
@@ -926,6 +928,16 @@ export interface Note {
   type: "note";
 }
 /**
+ * A person took back their message at `seq` before the session read it.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "Withdrawn".
+ */
+export interface Withdrawn {
+  seq: number;
+  type: "withdrawn";
+}
+/**
  * A prompt that ended in a Failure rather than an Output.
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
@@ -1065,6 +1077,19 @@ export interface PersonMessage {
   to: string;
 }
 /**
+ * Take back a person's message (sender None) the session has not read yet, by its history `seq`. Control
+ * and the page only: an agent or plugin could otherwise drop another sender's relay.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "WithdrawMessage".
+ */
+export interface WithdrawMessage {
+  id?: string;
+  op: "withdraw";
+  seq: number;
+  session: string;
+}
+/**
  * Change a session's permission modes: `default`, the spec's `permission`, and `tools` by name (None returns a
  * tool to its default); every kind but claude-tty. Saved in the spec; a running worker applies them to its next
  * request (claude-sdk: its next prompt), while a request already waiting keeps its own.
@@ -1164,6 +1189,18 @@ export interface StopSession {
   session: string;
 }
 /**
+ * A message in history the session has not read yet.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "QueuedMessage".
+ */
+export interface QueuedMessage {
+  delivery: Delivery;
+  sender: string | null;
+  seq: number;
+  text: string;
+}
+/**
  * What aid web sends the page. Only the definitions matter; this model names them.
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
@@ -1235,6 +1272,7 @@ export interface SessionStatus {
   permissions: PermissionRequest[];
   pid: number | null;
   private: boolean;
+  queued: QueuedMessage[];
   running: boolean;
   runs: string;
   sandbox: Sandbox | null;

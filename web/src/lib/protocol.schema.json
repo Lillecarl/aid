@@ -1334,7 +1334,8 @@
           "text": "#/$defs/TextDelta",
           "thought": "#/$defs/ThoughtDelta",
           "tool_call": "#/$defs/ToolCall",
-          "usage": "#/$defs/Usage"
+          "usage": "#/$defs/Usage",
+          "withdrawn": "#/$defs/Withdrawn"
         },
         "propertyName": "type"
       },
@@ -1353,6 +1354,9 @@
         },
         {
           "$ref": "#/$defs/Note"
+        },
+        {
+          "$ref": "#/$defs/Withdrawn"
         },
         {
           "$ref": "#/$defs/TextDelta"
@@ -2316,7 +2320,8 @@
           "stop": "#/$defs/StopSession",
           "summary": "#/$defs/GetSummary",
           "supervisor": "#/$defs/SetSupervisor",
-          "tags": "#/$defs/SetTags"
+          "tags": "#/$defs/SetTags",
+          "withdraw": "#/$defs/WithdrawMessage"
         },
         "propertyName": "op"
       },
@@ -2353,6 +2358,9 @@
         },
         {
           "$ref": "#/$defs/PersonMessage"
+        },
+        {
+          "$ref": "#/$defs/WithdrawMessage"
         },
         {
           "$ref": "#/$defs/Cancel"
@@ -2864,6 +2872,39 @@
       "title": "ProviderModels",
       "type": "object"
     },
+    "QueuedMessage": {
+      "additionalProperties": false,
+      "description": "A message in history the session has not read yet.",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/Delivery"
+        },
+        "sender": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "sender",
+        "text",
+        "delivery"
+      ],
+      "title": "QueuedMessage",
+      "type": "object"
+    },
     "Received": {
       "description": "What aid web sends the page. Only the definitions matter; this model names them.",
       "properties": {
@@ -3282,6 +3323,12 @@
           "default": false,
           "type": "boolean"
         },
+        "queued": {
+          "items": {
+            "$ref": "#/$defs/QueuedMessage"
+          },
+          "type": "array"
+        },
         "running": {
           "type": "boolean"
         },
@@ -3327,6 +3374,7 @@
         "running",
         "busy",
         "pending",
+        "queued",
         "pid",
         "cwd",
         "runs",
@@ -4170,6 +4218,53 @@
         "cost"
       ],
       "title": "Usage",
+      "type": "object"
+    },
+    "WithdrawMessage": {
+      "additionalProperties": false,
+      "description": "Take back a person's message (sender None) the session has not read yet, by its history `seq`. Control\nand the page only: an agent or plugin could otherwise drop another sender's relay.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "withdraw",
+          "default": "withdraw",
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "session",
+        "seq"
+      ],
+      "title": "WithdrawMessage",
+      "type": "object"
+    },
+    "Withdrawn": {
+      "additionalProperties": false,
+      "description": "A person took back their message at `seq` before the session read it.",
+      "properties": {
+        "seq": {
+          "type": "integer"
+        },
+        "type": {
+          "const": "withdrawn",
+          "default": "withdrawn",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "seq"
+      ],
+      "title": "Withdrawn",
       "type": "object"
     }
   },

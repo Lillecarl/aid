@@ -56,6 +56,7 @@ from aid.protocol import (
     SetTags,
     StartSession,
     StopSession,
+    WithdrawMessage,
     decode_reply,
     encode,
 )
@@ -94,6 +95,7 @@ type PageRequest = Annotated[
     | GetLive
     | Prompt
     | PersonMessage
+    | WithdrawMessage
     | Cancel
     | CompactSession
     | AnswerPermission

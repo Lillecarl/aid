@@ -278,6 +278,24 @@ class SendMessage(_Request):
     `supervise` plugin; dropped from an agent or any other plugin."""
 
 
+class WithdrawMessage(_Request):
+    """Take back a person's message (sender None) the session has not read yet, by its history `seq`. Control
+    and the page only: an agent or plugin could otherwise drop another sender's relay."""
+
+    op: Literal["withdraw"] = "withdraw"
+    session: str
+    seq: int
+
+
+class QueuedMessage(_Message):
+    """A message in history the session has not read yet."""
+
+    seq: int
+    sender: str | None
+    text: str
+    delivery: Delivery
+
+
 class PersonMessage(_Request):
     """A person's message to a session, from the page. aid web sends it on as a `SendMessage` with no sender: the
     page cannot name one. Never on the daemon's sockets."""
@@ -595,6 +613,7 @@ type Request = Annotated[
     | GetSummary
     | GetLive
     | SendMessage
+    | WithdrawMessage
     | ReceiveMessages
     | AnswerPermission
     | SetPermissions
@@ -878,6 +897,13 @@ class Note(_Message):
     """The plugin that wrote it, stamped by the daemon; None for the operator."""
 
 
+class Withdrawn(_Message):
+    """A person took back their message at `seq` before the session read it."""
+
+    type: Literal["withdrawn"] = "withdrawn"
+    seq: int
+
+
 class PromptEntry(_Message):
     type: Literal["prompt"] = "prompt"
     text: str
@@ -908,6 +934,7 @@ type HistoryItem = Annotated[
     | Started
     | Lifecycle
     | Note
+    | Withdrawn
     | TextDelta
     | ThoughtDelta
     | ToolCall
@@ -1041,6 +1068,8 @@ class SessionStatus(_Message):
     """A turn is running, a client's or a wake."""
     pending: int
     """Messages waiting: for the running turn to end, or for interactive Claude's channel to take them."""
+    queued: list[QueuedMessage] = Field(default_factory=list[QueuedMessage])
+    """Those messages, oldest first."""
     pid: int | None
     cwd: str
     runs: str

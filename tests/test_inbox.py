@@ -3,10 +3,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import anyio
+import pytest
 
 from aid.history import HistoryLog
 from aid.inbox import Inbox
-from aid.protocol import Delivery, MessageEntry, TurnError
+from aid.protocol import AidError, Delivery, MessageEntry, TurnError, Withdrawn
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -133,6 +134,61 @@ async def test_a_turn_takes_interrupts_past_messages_waiting_for_its_end(tmp_pat
     again = Inbox(path, history)
     assert await again.restore() is None
     assert len(again) == 0
+
+
+async def test_a_withdrawn_message_stays_gone_after_a_restart(tmp_path: Path) -> None:
+    history = HistoryLog(anyio.Path(tmp_path / "history.jsonl"))
+    path = anyio.Path(tmp_path / "inbox.json")
+    inbox = Inbox(path, history)
+    await inbox.initialize()
+    taken_back = MessageEntry(sender=None, text="never mind", delivery=Delivery.WAIT_FOR_TURN)
+    kept = MessageEntry(sender=None, text="do this", delivery=Delivery.WAIT_FOR_TURN)
+    await inbox.accept(taken_back, "m1")
+    await inbox.accept(kept, "m2")
+    [first, second] = inbox.queued()
+    await inbox.withdraw(first.seq, "w")
+    assert [q.seq for q in inbox.queued()] == [second.seq]
+    entries = await history.entries()
+    assert entries[-1].item == Withdrawn(seq=first.seq)
+    restored = Inbox(path, history)
+    assert await restored.restore() is None
+    assert await restored.claim("wake") == [kept]
+
+
+async def test_only_a_persons_unread_message_can_be_withdrawn(tmp_path: Path) -> None:
+    history = HistoryLog(anyio.Path(tmp_path / "history.jsonl"))
+    inbox = Inbox(anyio.Path(tmp_path / "inbox.json"), history)
+    await inbox.initialize()
+    await inbox.accept(MessageEntry(sender="fork", text="relay"), "m1")
+    await inbox.accept(MessageEntry(sender=None, text="read soon"), "m2")
+    [relay, mine] = inbox.queued()
+    with pytest.raises(AidError) as refused:
+        await inbox.withdraw(relay.seq, "w")
+    assert refused.value.code == "forbidden"
+    await inbox.claim("turn")
+    with pytest.raises(AidError) as read:
+        await inbox.withdraw(mine.seq, "w")
+    assert read.value.code == "not_queued"
+
+
+async def test_a_withdrawal_during_a_dispatch_survives_its_release(tmp_path: Path) -> None:
+    """`release` returns to the checkpoint before the claim; the withdrawn seq must be in that one too."""
+    history = HistoryLog(anyio.Path(tmp_path / "history.jsonl"))
+    path = anyio.Path(tmp_path / "inbox.json")
+    inbox = Inbox(path, history)
+    await inbox.initialize()
+    urgent = MessageEntry(sender=None, text="now")
+    waiting = MessageEntry(sender=None, text="later", delivery=Delivery.WAIT_FOR_TURN)
+    await inbox.accept(waiting, "m1")
+    await inbox.accept(urgent, "m2")
+    assert await inbox.claim("turn", interrupts_only=True) == [urgent]
+    [left] = inbox.queued()
+    await inbox.withdraw(left.seq, "w")
+    await inbox.release("turn")
+    assert [q.text for q in inbox.queued()] == ["now"]
+    restored = Inbox(path, history)
+    assert await restored.restore() is None
+    assert await restored.claim("wake") == [urgent]
 
 
 async def test_a_rejected_interrupt_returns_in_order(tmp_path: Path) -> None:

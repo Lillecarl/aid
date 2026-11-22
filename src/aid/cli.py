@@ -49,6 +49,7 @@ from aid.protocol import (
     ToolCall,
     TurnError,
     Usage,
+    Withdrawn,
 )
 from aid.spec import AcpSpec, ClaudeSdkSpec, ClaudeTtySpec, NativeSpec, PermissionMode, Private, Sandbox
 from aid.web import OidcConfig, create_app
@@ -354,6 +355,10 @@ def _parser() -> argparse.ArgumentParser:
         default=Delivery.INTERRUPT,
         help="hold it until the session's running turn ends (default: between the turn's steps, where it can)",
     )
+
+    withdraw = sub.add_parser("withdraw", help="take back your message a session has not read yet")
+    withdraw.add_argument("name")
+    withdraw.add_argument("seq", type=int, help="the message's number in `aid history`")
 
     answer = sub.add_parser("answer", help="answer a permission request the session waits on")
     answer.add_argument("name")
@@ -720,6 +725,8 @@ def _history_line(entry: HistoryEntry, titles: dict[str, str]) -> str:
             body = " ".join(p for p in (f"[{item.event}]", item.detail) if p)
         case Note():
             body = f"[note {item.by or 'operator'}] {item.text}"
+        case Withdrawn():
+            body = f"[withdrawn] message {item.seq}"
         case RemoteControl():
             body = f"[remote] {item.session_url}"
     return f"{entry.seq:>6}  {body}"
@@ -824,6 +831,8 @@ async def _client_command(args: argparse.Namespace) -> None:
             case "message":
                 text = sys.stdin.read() if args.text == "-" else args.text
                 await client.send_message(args.name, text, sender=args.sender, delivery=args.delivery)
+            case "withdraw":
+                await client.withdraw_message(args.name, args.seq)
             case "start":
                 await client.session(args.name).start()
             case "compact":

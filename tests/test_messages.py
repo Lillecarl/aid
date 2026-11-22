@@ -8,6 +8,7 @@ import pytest
 import zmq
 
 import aid
+from aid.control import authorize
 from aid.daemon import Daemon
 from aid.messaging import ARRIVED, render_message, wake_prompt
 from aid.protocol import (
@@ -18,10 +19,13 @@ from aid.protocol import (
     Output,
     Prompt,
     PromptEntry,
+    QueuedMessage,
     SessionStatus,
     Started,
     TextDelta,
     TurnError,
+    WithdrawMessage,
+    Withdrawn,
 )
 from aid.spec import McpHttp, PermissionMode
 from tests.conftest import acp_spec, py_spec
@@ -303,6 +307,40 @@ async def test_status_shows_the_turn_and_waiting_messages(daemon: Paths, tmp_pat
     assert idle.runs.endswith("fake_acp_agent.py")
     assert idle.mcp_servers == ["web", "aid"]
     assert "hidden" not in idle.model_dump_json()
+
+
+async def test_a_person_withdraws_a_queued_message(daemon: Paths, tmp_path: Path) -> None:
+    """Status lists what waits for the turn; a person takes their own message back, never a session's."""
+    queued: list[QueuedMessage] = []
+    left: list[QueuedMessage] = []
+    refused: str | None = None
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            session = await client.create("acp", acp_spec(tmp_path))
+            async for event in session.stream("slow"):
+                if event == TextDelta(text="waiting"):
+                    await client.send_message("acp", "never mind", delivery=Delivery.WAIT_FOR_TURN)
+                    await client.send_message("acp", "relay", sender="other", delivery=Delivery.WAIT_FOR_TURN)
+                    queued = (await session.status()).queued
+                    try:
+                        await client.withdraw_message("acp", queued[1].seq)
+                    except AidError as error:
+                        refused = error.code
+                    await client.withdraw_message("acp", queued[0].seq)
+                    left = (await session.status()).queued
+                    await session.cancel()
+            await session.stop()
+            entries = (await session.history(limit=1000)).entries
+    assert [(q.sender, q.text) for q in queued] == [(None, "never mind"), ("other", "relay")]
+    assert refused == "forbidden"
+    assert [q.text for q in left] == ["relay"]
+    assert Withdrawn(seq=queued[0].seq) in [e.item for e in entries]
+
+
+def test_agents_may_not_withdraw_messages() -> None:
+    with pytest.raises(AidError) as refused:
+        authorize(WithdrawMessage(session="a", seq=0), "a")
+    assert refused.value.code == "forbidden"
 
 
 async def test_monitor_resumes_an_idle_loop(daemon: Paths, tmp_path: Path) -> None:

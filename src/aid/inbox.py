@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import anyio
 from pydantic import BaseModel, ConfigDict
 
-from aid.protocol import Delivery, MessageEntry, TurnError
+from aid.protocol import AidError, Delivery, MessageEntry, QueuedMessage, TurnError, Withdrawn
 
 if TYPE_CHECKING:
     from aid.history import HistoryLog
@@ -38,6 +38,38 @@ class Inbox:
 
     def __len__(self) -> int:
         return len(self._pending)
+
+    def queued(self) -> list[QueuedMessage]:
+        return [
+            QueuedMessage(seq=entry.seq, sender=entry.item.sender, text=entry.item.text, delivery=entry.item.delivery)
+            for entry in self._pending
+            if isinstance(entry.item, MessageEntry)
+        ]
+
+    async def withdraw(self, seq: int, turn: str) -> None:
+        """Drop a person's pending message, recorded as `Withdrawn`. Its seq joins `delivered` in the checkpoint, and
+        in the one a `release` returns to, so neither a restart nor a failed dispatch brings it back."""
+        async with self._lock:
+            entry = next((entry for entry in self._pending if entry.seq == seq), None)
+            if entry is None:
+                raise AidError("not_queued", f"no unread message at {seq}: read, withdrawn or never there")
+            if not isinstance(entry.item, MessageEntry) or entry.item.sender is not None:
+                raise AidError("forbidden", "only a person's own message can be withdrawn")
+            old = self._checkpoint
+            checkpoint = old.model_copy(
+                update={
+                    "delivered": tuple(sorted({*old.delivered, seq})),
+                    "previous_delivered": (
+                        tuple(sorted({*old.previous_delivered, seq}))
+                        if old.turn is not None
+                        else old.previous_delivered
+                    ),
+                }
+            )
+            with anyio.CancelScope(shield=True):
+                await self._save(checkpoint)
+                self._pending.remove(entry)
+                await self._history.append(Withdrawn(seq=seq), turn)
 
     def ready(self, *, interrupts_only: bool = False) -> bool:
         """Whether a message is pending. `interrupts_only`: only `Delivery.INTERRUPT` messages count."""
