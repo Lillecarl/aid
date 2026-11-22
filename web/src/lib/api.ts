@@ -119,14 +119,12 @@ const published = new ZwsSocket("/api/zws/events", {
   close() {},
 });
 
-// Streams only while the browser tab is visible: a hidden tab closes the WebSocket, and a visible one opens it again
-// and fetches what changed in between.
-function followVisibility(): void {
-  if (document.visibilityState === "visible" && subscribers.size)
-    published.start();
+// Open while anything listens, the browser tab hidden or not: the window title tells a person in another tab that a
+// session works or waits on them (User, 2026-11-22). A reconnect fetches what changed in between.
+function followSubscribers(): void {
+  if (subscribers.size) published.start();
   else published.stop();
 }
-document.addEventListener("visibilitychange", followVisibility);
 
 /** Take each message published under `topic` (aid.events) while the page shows. Returns the function that stops. */
 function listen(topic: string, subscriber: Subscriber): () => void {
@@ -138,13 +136,13 @@ function listen(topic: string, subscriber: Subscriber): () => void {
   }
   set.add(subscriber);
   if (published.isOpen) subscriber.open();
-  else followVisibility();
+  else followSubscribers();
   return () => {
     set.delete(subscriber);
     if (set.size) return;
     subscribers.delete(topic);
     if (published.isOpen) published.send([encoder.encode(`\x00${topic}`)]);
-    followVisibility();
+    followSubscribers();
   };
 }
 

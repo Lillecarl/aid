@@ -28,6 +28,7 @@ from aid.protocol import Cost, MessageEntry, Usage, Withdrawn
 from aid.spec import PermissionMode, Sandbox
 from tests.browser_harness import (
     expect_chat_text,
+    expect_title,
     expect_value,
     open_details,
     open_session,
@@ -899,6 +900,19 @@ async def test_a_running_turn_takes_queued_messages(page: Page, session_daemon: 
     messages = [e for e in entries if isinstance(e.item, MessageEntry)]
     assert [e.item.text for e in messages if isinstance(e.item, MessageEntry)] == ["never mind", "after this turn"]
     assert Withdrawn(seq=messages[0].seq) in [e.item for e in entries]
+
+
+async def test_the_window_title_says_what_the_session_waits_on(
+    page: Page, session_daemon: Paths, tmp_path: Path
+) -> None:
+    await seed_session(session_daemon, tmp_path, "titled", "agents:coder", PermissionMode.ASK)
+    await open_session(page, "titled")
+    await expect_title(page, "titled · aid")
+    await send_chat(page, json.dumps([["shell", {"command": "true"}]]))
+    await expect_title(page, "Needs approval: titled · aid")
+    await page.get_by_test_id("permission-box").get_by_role("button", name="Cancel").click()
+    await wait_for_idle(page)
+    await expect_title(page, "titled · aid")
 
 
 async def test_a_run_of_finished_tool_calls_folds_into_one_line(

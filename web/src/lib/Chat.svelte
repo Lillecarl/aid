@@ -863,7 +863,7 @@
   onMount(() => {
     let unwatch: (() => void) | null = null;
     let mounted = true;
-    // Streams while this tab is mounted and the browser tab visible. Each subscription fetches what was recorded
+    // Streams while this tab is mounted. Each subscription fetches what was recorded
     // since the rows end, as a jump in seq does.
     void loadLatest().then(() => {
       if (!mounted) return;

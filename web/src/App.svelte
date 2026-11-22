@@ -3,7 +3,7 @@
   import * as api from "./lib/api";
   import type { SessionInfo } from "./lib/api";
   import CreateSession from "./lib/CreateSession.svelte";
-  import { linkedOnly } from "./lib/links";
+  import { linkedOnly, windowTitle } from "./lib/links";
   import Session from "./lib/Session.svelte";
   import SessionList from "./lib/SessionList.svelte";
   import { matches, parseFilter } from "./lib/tags";
@@ -25,6 +25,12 @@
       (s) => !s.working && (showLinked || terms.length > 0 || !hidden.has(s.name)) && matches(s, terms),
     ),
   ]);
+
+  // The window title says what the open session does and how many others wait on a person, so another browser
+  // tab, the taskbar and a screen reader all see it. One owner: several Chats stay mounted.
+  $effect(() => {
+    document.title = windowTitle(list, current);
+  });
 
   async function refresh(): Promise<void> {
     try {

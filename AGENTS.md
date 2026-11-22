@@ -712,8 +712,10 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
 - Turn text and thinking reach every watcher on `session/<name>/stream/` (`StreamChunk`), published after the
   recorder took the delta, so a block's history entry precedes the next block's first delta; Chat shows chunks of
   turns it did not send as unrecorded rows and drops them on each recorded entry (one events socket keeps order).
-- Web live views stream only while their tab is mounted and the browser tab is visible: status, list and history by
-  `api.follow*` (the events WebSocket closes on a hidden tab), Terminal by `<pymux-pane>` (pyterm's `pymux-element`, linked in as `node_modules/pymux-pane`)
+- Web live views stream only while their tab is mounted: status, list and history by `api.follow*` (the events
+  WebSocket stays open on a hidden browser tab, User 2026-11-22: the window title, `links.windowTitle` set by App
+  alone, shows a waiting session there), Terminal by `<pymux-pane>` (pyterm's `pymux-element`, linked in as
+  `node_modules/pymux-pane`, removed while the browser tab is hidden)
   over `/api/sessions/{name}/pane`, which relays `libpymux.PaneStream` without reading it. The element styles
   through the CSSOM, so the CSP stays `default-src 'self'`: do not add inline allowances.
 - Web: a session runs commands on the host, so login needs a verified email on the allowlist; every WebSocket checks

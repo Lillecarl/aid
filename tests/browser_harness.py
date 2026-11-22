@@ -138,6 +138,12 @@ async def expect_value(field: Locator, value: str) -> None:
     await expect(field).to_have_value(value, timeout=TIMEOUT * 1000)
 
 
+async def expect_title(page: Page, title: str) -> None:
+    if expect is None:
+        pytest.skip("playwright is not installed")
+    await expect(page).to_have_title(title, timeout=TIMEOUT * 1000)
+
+
 async def wait_for_idle(page: Page) -> None:
     """Wait for the running turn to end: the Send button enables when the page is no longer busy. Asserts
     through the button's state, never page JavaScript: the CSP forbids eval."""

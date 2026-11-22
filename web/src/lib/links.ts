@@ -41,3 +41,24 @@ export function tabLabel(sessions: SessionInfo[], name: string): string {
   const parent = sessions.find((s) => s.name === name)?.parent;
   return parent && name.startsWith(`${parent}.`) ? name.slice(parent.length + 1) : name;
 }
+
+/** What a session asks of a person now, as the window title names it; null when nothing. */
+function state(session: SessionInfo): string | null {
+  if (session.permissions > 0) return "Needs approval";
+  if (session.attention) return "Needs you";
+  return session.working ? "Working" : null;
+}
+
+/** The window title: the open session's state and name, led by how many others wait on a person. */
+export function windowTitle(sessions: SessionInfo[], current: string | null): string {
+  const waiting = sessions.filter((s) => s.name !== current && (s.permissions > 0 || s.attention)).length;
+  const open = sessions.find((s) => s.name === current);
+  const opened = open === undefined ? null : state(open);
+  const parts = [
+    ...(waiting ? [`(${waiting})`] : []),
+    ...(opened ? [`${opened}:`] : []),
+    ...(current !== null ? [current, "·"] : []),
+    "aid",
+  ];
+  return parts.join(" ");
+}
