@@ -80,6 +80,24 @@ in
       '';
     };
 
+    checkout = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/home/me/Code/aid";
+      description = ''
+        Run the daemon from this aid checkout, through its dev shell (`nix develop --file CHECKOUT shell`), with
+        the bundled plugins from CHECKOUT/plugins. A restart then runs the checkout's code with no build. `package`
+        still serves `aid web` and the CLI.
+      '';
+    };
+
+    nixPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.nix;
+      defaultText = lib.literalExpression "pkgs.nix";
+      description = "The nix that runs `nix develop` for `checkout`.";
+    };
+
     web = {
       enable = lib.mkEnableOption "the aid web UI, behind OIDC login";
 
@@ -167,14 +185,29 @@ in
   service = cfg: {
     path = [ cfg.pymuxPackage ] ++ cfg.extraPackages;
     environment =
-      lib.optionalAttrs (cfg.pluginsPath != [ ]) { AID_PLUGINS_PATH = lib.concatStringsSep ":" cfg.pluginsPath; }
+      lib.optionalAttrs (cfg.pluginsPath != [ ]) {
+        AID_PLUGINS_PATH = lib.concatStringsSep ":" cfg.pluginsPath;
+      }
+      // lib.optionalAttrs (cfg.checkout != null) { AID_PLUGINS_DIST = "${cfg.checkout}/plugins"; }
       // cfg.environment;
     serviceConfig = {
       Type = "exec";
+      # `nix develop --command` execs down to aid (measured: aid's parent is the unit's own parent), so the
+      # main process is still the daemon and KillMode=mixed still reaches it first.
       ExecStart = lib.concatStringsSep " " (
-        [ "${lib.getExe cfg.package} daemon" ]
+        (
+          if cfg.checkout == null then
+            [ "${lib.getExe cfg.package} daemon" ]
+          else
+            [
+              "${lib.getExe cfg.nixPackage} develop --file ${lib.escapeShellArg cfg.checkout} shell"
+              "--command aid daemon"
+            ]
+        )
         ++ lib.optional cfg.allowWorkerCommand "--allow-worker-command"
-        ++ lib.mapAttrsToList (host: slots: "--model-slots ${lib.escapeShellArg "${host}=${toString slots}"}") cfg.modelSlots
+        ++ lib.mapAttrsToList (
+          host: slots: "--model-slots ${lib.escapeShellArg "${host}=${toString slots}"}"
+        ) cfg.modelSlots
       );
       Restart = "on-failure";
       RestartSec = "2s";
@@ -182,7 +215,8 @@ in
       KillMode = "mixed";
       TimeoutStopSec = "30s";
     }
-    // lib.optionalAttrs (cfg.environmentFile != null) { EnvironmentFile = cfg.environmentFile; };
+    // lib.optionalAttrs (cfg.environmentFile != null) { EnvironmentFile = cfg.environmentFile; }
+    // lib.optionalAttrs (cfg.checkout != null) { WorkingDirectory = cfg.checkout; };
   };
 
   /**
