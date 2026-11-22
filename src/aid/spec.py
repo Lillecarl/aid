@@ -413,6 +413,9 @@ class ClaudeSdkSpec(_Spec):
     asks aid and aid asks a person. A tool it does not name follows Claude's own defaults."""
     permission_timeout: Annotated[float, Field(gt=0)] = 1800
     """Seconds an `ask` request waits for a person before it is refused."""
+    fork_from: str | None = None
+    """A Claude session id this session starts as a copy of: its first process runs `--resume ID --fork-session`,
+    later ones resume its own id."""
 
 
 type AgentSpec = Annotated[AcpSpec | NativeSpec | ClaudeTtySpec | ClaudeSdkSpec, Field(discriminator="kind")]

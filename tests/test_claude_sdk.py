@@ -270,6 +270,27 @@ async def test_resume_argv_on_second_open(tmp_path: Path, monkeypatch: pytest.Mo
     assert f"--resume {FAKE_ID}" in second_argv
 
 
+async def test_a_fork_starts_from_its_parents_session_then_resumes_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, argv_log, _ = write_fake(tmp_path, monkeypatch)
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+
+    async def emit(event: SessionEvent) -> None:
+        return None
+
+    spec = make_spec(tmp_path, fake).model_copy(update={"fork_from": "parent-id"})
+    async with open_sdk(spec, state) as first:
+        await first.prompt("hello", emit)
+    async with open_sdk(spec, state) as second:
+        await second.prompt("again", emit)
+    first_argv, second_argv = argv_log.read_text().splitlines()
+    assert "--resume parent-id --fork-session" in first_argv
+    assert f"--resume {FAKE_ID}" in second_argv
+    assert "--fork-session" not in second_argv
+
+
 async def test_allow_answer_completes_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ask")

@@ -159,6 +159,8 @@ def sdk_argv(spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None 
     ]
     if resume is not None:
         argv += ["--resume", resume]
+    elif spec.fork_from is not None:
+        argv += ["--resume", spec.fork_from, "--fork-session"]
     return argv
 
 
