@@ -101,7 +101,9 @@
   // What the agent pipes through `usertee` while a turn runs: shown live, never recorded, gone when the turn ends.
   let live = $state<LiveChunk | null>(null);
   let livePre: HTMLPreElement | undefined = $state();
-  let running = false;
+  /** A turn runs, whoever started it: the status's `busy` or `working`. */
+  let running = $state(false);
+  const turnRuns = $derived(busy || running);
 
   async function teed(chunk: LiveChunk): Promise<void> {
     if (!chunk.text) return;
@@ -427,15 +429,40 @@
     return btoa(binary);
   }
 
+  /** How text typed during a turn goes: after it (`queue`), into it (`steer`), or instead of it (`interrupt`: queued,
+   * then the turn cancelled, so the message is the next thing the agent reads). */
+  type Midturn = "queue" | "steer" | "interrupt";
+  const MIDTURN_LABEL: Record<Midturn, string> = { queue: "queued", steer: "steering", interrupt: "interrupting" };
+
+  async function midturn(mode: Midturn): Promise<void> {
+    const said = text.trim();
+    if (said === "" || attached.length > 0) return;
+    text = "";
+    try {
+      await api.message(name, said, mode === "steer" ? "interrupt" : "wait_for_turn");
+      // Shown until history brings the recorded message.
+      rows.push({ key: `l${liveCount++}`, kind: "message", text: `From you (${MIDTURN_LABEL[mode]}): ${said}` });
+      await toBottom();
+      if (mode === "interrupt") await api.control(name, "cancel");
+    } catch (e) {
+      if (text === "") text = said;
+      rows.push({ key: `l${liveCount++}`, kind: "error", local: true, text: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
   async function send(event?: SubmitEvent): Promise<void> {
     event?.preventDefault();
     const prompt = text.trim();
-    if ((prompt === "" && attached.length === 0) || busy) return;
     if (prompt.startsWith("/")) {
       text = "";
       await slash(prompt);
       return;
     }
+    if (turnRuns) {
+      await midturn("steer");
+      return;
+    }
+    if (prompt === "" && attached.length === 0) return;
     const files = attached;
     text = "";
     attached = [];
@@ -461,6 +488,7 @@
   }
 
   async function control(verb: "cancel" | "stop" | "delete"): Promise<void> {
+    if (verb === "delete" && !confirm(`Delete session ${name} and its history?`)) return;
     try {
       await api.control(name, verb);
       if (verb === "delete") await ondeleted();
@@ -841,32 +869,69 @@
   {/if}
   <textarea data-testid="chat-input" bind:value={text} onkeydown={keydown} onpaste={pasted} rows="4" placeholder={touchOnly ? "Prompt" : "Prompt (Enter sends, Shift+Enter or Ctrl+J for a new line, /help for commands)"}></textarea>
   <div class="buttons">
-    <button type="submit" data-testid="chat-send" disabled={busy}>{busy ? "Working…" : "Send"}</button>
-    <label class="attach" title="Send attachments with the prompt: PNG, JPEG, GIF, WebP or PDF; pasting one works too"
-      >Attach<input
-        type="file"
-        data-testid="chat-attach"
-        accept={ATTACHMENT_TYPES.join(",")}
-        multiple
-        onchange={(e) => {
-          attach(e.currentTarget.files ?? []);
-          e.currentTarget.value = "";
-        }}
-      /></label
-    >
-    {#if canDictate}
-      <button
-        type="button"
-        class:listening={dictation !== null}
-        onclick={toggleDictation}
-        disabled={stopping}
-        title="Speech to text: what you say goes into the prompt, to edit before sending"
-        >{stopping ? "Finishing…" : dictation !== null ? "Stop listening" : "Dictate"}</button
+    <div class="group">
+      {#if turnRuns}
+        <button
+          type="submit"
+          data-testid="chat-steer"
+          disabled={attached.length > 0}
+          title="Into the running turn, between its steps (Enter). Engines that cannot take it there read it right after the turn."
+          >Steer</button
+        >
+        <button
+          type="button"
+          data-testid="chat-queue"
+          disabled={attached.length > 0}
+          onclick={() => midturn("queue")}
+          title="After the running turn ends, as a turn of its own">Queue</button
+        >
+        <button
+          type="button"
+          data-testid="chat-interrupt"
+          disabled={attached.length > 0}
+          onclick={() => midturn("interrupt")}
+          title="Cancel the running turn and send this instead">Interrupt</button
+        >
+      {:else}
+        <button type="submit" data-testid="chat-send">Send</button>
+      {/if}
+      <label
+        class="attach"
+        aria-label="Attach files"
+        title={turnRuns
+          ? "Attach files: PNG, JPEG, GIF, WebP or PDF. Attachments go with a prompt, after the turn ends."
+          : "Attach files: PNG, JPEG, GIF, WebP or PDF. Pasting one works too."}
+        >📎<input
+          type="file"
+          data-testid="chat-attach"
+          accept={ATTACHMENT_TYPES.join(",")}
+          multiple
+          onchange={(e) => {
+            attach(e.currentTarget.files ?? []);
+            e.currentTarget.value = "";
+          }}
+        /></label
       >
-    {/if}
-    <button type="button" onclick={() => control("cancel")} disabled={!busy}>Cancel</button>
-    <button type="button" onclick={() => control("stop")}>Stop</button>
-    <button type="button" onclick={() => control("delete")}>Delete</button>
+      {#if canDictate}
+        <button
+          type="button"
+          class:listening={dictation !== null}
+          onclick={toggleDictation}
+          disabled={stopping}
+          title="Speech to text: what you say goes into the prompt, to edit before sending"
+          >{stopping ? "Finishing…" : dictation !== null ? "Stop listening" : "Dictate"}</button
+        >
+      {/if}
+    </div>
+    <div class="group session" aria-label="Session">
+      <button type="button" onclick={() => control("cancel")} disabled={!turnRuns} title="Cancel the running turn"
+        >Cancel turn</button
+      >
+      <button type="button" onclick={() => control("stop")} title="Stop the session's agent process">Stop</button>
+      <button type="button" class="danger" onclick={() => control("delete")} title="Delete the session and its history"
+        >Delete</button
+      >
+    </div>
   </div>
 </form>
 
@@ -1081,8 +1146,27 @@
   .buttons {
     display: flex;
     flex-wrap: wrap;
+    justify-content: space-between;
     gap: 0.5rem;
     margin-top: 0.5rem;
+  }
+  .group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .attach {
+    padding: 0.3rem 0.6rem;
+    border-radius: 0.3rem;
+    border: 1px solid var(--line);
+    cursor: pointer;
+    background: var(--surface-raised);
+  }
+  .attach:hover {
+    border-color: var(--accent);
+  }
+  .danger {
+    border-color: var(--bad);
   }
   form {
     display: flex;

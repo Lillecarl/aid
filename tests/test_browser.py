@@ -24,7 +24,7 @@ from pydantic import JsonValue
 
 import aid
 from aid.plugins import ENV_PLUGINS_PATH
-from aid.protocol import Cost, Usage
+from aid.protocol import Cost, MessageEntry, Usage
 from aid.spec import PermissionMode, Sandbox
 from tests.browser_harness import (
     expect_chat_text,
@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from playwright.async_api import Locator, Page
 
     from aid.paths import Paths
+    from aid.protocol import HistoryEntry
 
 pytestmark = [
     # One worker under xdist: the run's one browser and one dex login, as the harness intends.
@@ -855,6 +856,40 @@ async def test_a_wide_permission_card_scrolls_nothing_sideways(
     await box.locator("summary").click()
     await box.get_by_role("button", name="Cancel").click()
     await wait_for_idle(page)
+
+
+async def test_a_running_turn_takes_queued_and_interrupting_messages(
+    page: Page, session_daemon: Paths, tmp_path: Path
+) -> None:
+    """While a turn runs, Send gives way to Steer, Queue and Interrupt. Queue waits for the turn; Interrupt queues and
+    cancels it, so both messages reach the agent as the next turn."""
+    await seed_session(session_daemon, tmp_path, "midturn", "agents:coder", PermissionMode.ASK)
+    await open_session(page, "midturn")
+    await send_chat(page, json.dumps([["shell", {"command": "true"}]]))
+    await page.get_by_test_id("permission-box").wait_for(timeout=TIMEOUT * 1000)
+    assert await page.get_by_test_id("chat-send").count() == 0
+    box = page.get_by_test_id("chat-input")
+    await box.fill("after this turn")
+    await page.get_by_test_id("chat-queue").click()
+    log = page.get_by_test_id("chat-log")
+    await log.get_by_text("From you (queued): after this turn").wait_for(timeout=TIMEOUT * 1000)
+    await box.fill("stop now")
+    await page.get_by_test_id("chat-interrupt").click()
+    await wait_for_idle(page)
+    for text in ("From a person: after this turn", "From a person: stop now"):
+        await log.get_by_text(text).wait_for(timeout=TIMEOUT * 1000)
+
+    def woke(entries: list[HistoryEntry]) -> bool:
+        kinds = [e.item.type for e in entries]
+        return "message" in kinds and "output" in kinds[kinds.index("message") :]
+
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(session_daemon) as client:
+            session = client.session("midturn")
+            entries = (await session.history(limit=1000)).entries
+            while not woke(entries):
+                entries += (await session.history(after=entries[-1].seq, wait=5)).entries
+    assert [e.item.sender for e in entries if isinstance(e.item, MessageEntry)] == [None, None]
 
 
 async def test_an_edit_request_shows_its_diff_as_lines(page: Page, session_daemon: Paths, tmp_path: Path) -> None:

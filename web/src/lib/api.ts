@@ -6,6 +6,7 @@
 import type {
   AgentCatalog,
   AgentSpec,
+  Delivery,
   DirCompletions,
   Entry,
   FileView,
@@ -406,6 +407,12 @@ export const changeDirectory = async (name: string, cwd: string): Promise<string
 /** Approve or decline the agent's request to move (`SessionStatus.directory_request`). */
 export async function answerDirectory(name: string, approve: boolean): Promise<void> {
   await call({ op: "cd_answer", session: name, approve });
+}
+
+/** A message from you to a session while its turn runs: `interrupt` reaches the turn between its steps where the
+ * engine allows it, else right after; `wait_for_turn` waits for the turn to end. */
+export async function message(name: string, text: string, delivery: Delivery): Promise<void> {
+  await call({ op: "message", to: name, text, delivery });
 }
 
 /** Send a prompt and call `onEvent` for each event of the answer. */
