@@ -415,6 +415,11 @@ export async function message(name: string, text: string, delivery: Delivery): P
   await call({ op: "message", to: name, text, delivery });
 }
 
+/** A fork of the session as a tab of it: `fork` with every tool, `btw` reading only. Resolves to its name. */
+export async function fork(name: string, mode: "fork" | "btw"): Promise<string> {
+  return (await call({ op: "fork", session: name, mode })) as string;
+}
+
 /** Take back your message at history `seq` before the session reads it. */
 export async function withdraw(name: string, seq: number): Promise<void> {
   await call({ op: "withdraw", session: name, seq });

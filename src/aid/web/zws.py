@@ -47,6 +47,7 @@ from aid.protocol import (
     ListAgents,
     ListModels,
     ListSessions,
+    PersonFork,
     PersonMessage,
     Prompt,
     SetHidden,
@@ -95,6 +96,7 @@ type PageRequest = Annotated[
     | GetLive
     | Prompt
     | PersonMessage
+    | PersonFork
     | WithdrawMessage
     | Cancel
     | CompactSession
@@ -112,7 +114,8 @@ type PageRequest = Annotated[
     Field(discriminator="op"),
 ]
 """What the page may ask the daemon. Not `Hook` (a claude-tty worker's), `SendMessage` (it names its sender; the page
-sends `PersonMessage`),
+sends `PersonMessage`), `CallPlugin` (plugins' operator methods; the page reaches only the forks plugin's
+`person_fork`, through `PersonFork`),
 `ReceiveMessages` (it takes a session's messages), the pane requests (aid web relays the pane itself), nor the plugin
 registry (it grants what the page itself cannot check)."""
 
@@ -259,7 +262,13 @@ async def control(websocket: WebSocket) -> None:
                 return
             ours = uuid.uuid4().hex
             page_ids[ours] = request.id
-            daemon_request = request.as_send() if isinstance(request, PersonMessage) else request
+            match request:
+                case PersonMessage():
+                    daemon_request = request.as_send()
+                case PersonFork():
+                    daemon_request = request.as_call()
+                case _:
+                    daemon_request = request
             await sock.send(encode(daemon_request.model_copy(update={"id": ours})))
 
         def forward(parts: list[bytes]) -> list[bytes] | None:

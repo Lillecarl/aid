@@ -333,7 +333,10 @@ async def test_zws_page_messages_come_from_a_person(web: Web, tmp_path: Path) ->
                 ws, {"op": "message", "id": "m", "to": "echo", "text": "hello", "delivery": "wait_for_turn"}
             )
             [page] = await zws_call(ws, {"op": "history", "id": "h", "session": "echo"})
+            # A fork goes on as the forks plugin's call: this daemon hosts no plugins, so it names the plugin.
+            [fork] = await zws_call(ws, {"op": "fork", "id": "k", "session": "echo", "mode": "btw"})
     items = [e["item"] for e in page["data"]["entries"]]
+    assert (fork["reply"], fork["id"], fork["code"]) == ("failure", "k", "no_plugin")
     assert (forged["reply"], forged["code"]) == ("failure", "invalid_request")
     assert sent["reply"] == "done"
     [message] = [item for item in items if item["type"] == "message"]

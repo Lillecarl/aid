@@ -111,6 +111,7 @@
             await onchange();
           }}
       linked={linked.length > 1 ? linkedTabs : undefined}
+      onfork={(fork) => (picked = fork)}
     />
   </div>
 {/each}

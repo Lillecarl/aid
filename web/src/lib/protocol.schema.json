@@ -467,6 +467,17 @@
           },
           "type": "object"
         },
+        "fork_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "hooks": {
           "items": {
             "$ref": "#/$defs/Hook"
@@ -2306,6 +2317,7 @@
           "create": "#/$defs/CreateSession",
           "delete": "#/$defs/DeleteSession",
           "find_sessions": "#/$defs/FindSessions",
+          "fork": "#/$defs/PersonFork",
           "hide": "#/$defs/SetHidden",
           "history": "#/$defs/GetHistory",
           "list": "#/$defs/ListSessions",
@@ -2358,6 +2370,9 @@
         },
         {
           "$ref": "#/$defs/PersonMessage"
+        },
+        {
+          "$ref": "#/$defs/PersonFork"
         },
         {
           "$ref": "#/$defs/WithdrawMessage"
@@ -2607,6 +2622,38 @@
         "mode"
       ],
       "title": "PermissionRequest",
+      "type": "object"
+    },
+    "PersonFork": {
+      "additionalProperties": false,
+      "description": "A person's fork of a session, from the page: aid web sends it on as a `CallPlugin` of the forks plugin's\n`person_fork`, as the operator. `fork` keeps every tool; `btw` only reads. Done's data is the new name. Never on\nthe daemon's sockets.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "mode": {
+          "default": "fork",
+          "enum": [
+            "fork",
+            "btw"
+          ],
+          "type": "string"
+        },
+        "op": {
+          "const": "fork",
+          "default": "fork",
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "session",
+        "mode"
+      ],
+      "title": "PersonFork",
       "type": "object"
     },
     "PersonMessage": {

@@ -360,6 +360,10 @@ def _parser() -> argparse.ArgumentParser:
     withdraw.add_argument("name")
     withdraw.add_argument("seq", type=int, help="the message's number in `aid history`")
 
+    fork = sub.add_parser("fork", help="fork a session into a new one that starts from its conversation")
+    fork.add_argument("name")
+    fork.add_argument("--btw", action="store_true", help="a side question: the fork only reads, never changes")
+
     answer = sub.add_parser("answer", help="answer a permission request the session waits on")
     answer.add_argument("name")
     answer.add_argument("request", help="the request id, as `aid prompt` and `aid history` print it")
@@ -833,6 +837,9 @@ async def _client_command(args: argparse.Namespace) -> None:
                 await client.send_message(args.name, text, sender=args.sender, delivery=args.delivery)
             case "withdraw":
                 await client.withdraw_message(args.name, args.seq)
+            case "fork":
+                mode = "btw" if args.btw else "fork"
+                print(await client.call_plugin("forks", "person_fork", session=args.name, mode=mode))
             case "start":
                 await client.session(args.name).start()
             case "compact":

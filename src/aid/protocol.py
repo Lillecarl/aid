@@ -309,6 +309,21 @@ class PersonMessage(_Request):
         return SendMessage(id=self.id, to=self.to, text=self.text, delivery=self.delivery)
 
 
+class PersonFork(_Request):
+    """A person's fork of a session, from the page: aid web sends it on as a `CallPlugin` of the forks plugin's
+    `person_fork`, as the operator. `fork` keeps every tool; `btw` only reads. Done's data is the new name. Never on
+    the daemon's sockets."""
+
+    op: Literal["fork"] = "fork"
+    session: str
+    mode: Literal["fork", "btw"] = "fork"
+
+    def as_call(self) -> CallPlugin:
+        return CallPlugin(
+            id=self.id, plugin="forks", method="person_fork", args={"session": self.session, "mode": self.mode}
+        )
+
+
 class ReceiveMessages(_Request):
     """The messages waiting for a session, taken out of its mailbox. Waits up to `wait` seconds for one to arrive;
     an empty list means none did. An interactive Claude session's channel server asks; any other session only

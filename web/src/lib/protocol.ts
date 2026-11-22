@@ -123,6 +123,7 @@ export type PageRequest =
   | GetLive
   | Prompt
   | PersonMessage
+  | PersonFork
   | WithdrawMessage
   | Cancel
   | CompactSession
@@ -443,6 +444,7 @@ export interface ClaudeSdkSpec {
   env?: {
     [k: string]: string;
   };
+  fork_from?: string | null;
   hooks?: Hook[];
   inherit_env?: boolean;
   kind: "claude-sdk";
@@ -1075,6 +1077,20 @@ export interface PersonMessage {
   op: "message";
   text: string;
   to: string;
+}
+/**
+ * A person's fork of a session, from the page: aid web sends it on as a `CallPlugin` of the forks plugin's
+ * `person_fork`, as the operator. `fork` keeps every tool; `btw` only reads. Done's data is the new name. Never on
+ * the daemon's sockets.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "PersonFork".
+ */
+export interface PersonFork {
+  id?: string;
+  mode: "fork" | "btw";
+  op: "fork";
+  session: string;
 }
 /**
  * Take back a person's message (sender None) the session has not read yet, by its history `seq`. Control

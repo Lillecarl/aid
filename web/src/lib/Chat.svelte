@@ -29,6 +29,8 @@
     ondeleted: () => void | Promise<void>;
     /** Tabs for the sessions linked to this one, at the start of the head row. */
     linked?: Snippet;
+    /** A fork of this session was made (/fork, /btw): show it. */
+    onfork?: (name: string) => void;
   }
 
   type Kind = "user" | "message" | "assistant" | "thought" | "summary" | "tool" | "permission" | "meta" | "error" | "help";
@@ -66,7 +68,7 @@
   const MIDTURN_KEY = "aid.midturn";
   const TOOLS_KEY = "aid.tools";
 
-  let { name, onchange, ondeleted, linked }: Props = $props();
+  let { name, onchange, ondeleted, linked, onfork }: Props = $props();
 
   // How many rows the page keeps; the rest stay on the server and come back on scroll.
   let windowSize = $state(Number(localStorage.getItem(WINDOW_KEY)) || 300);
@@ -122,6 +124,8 @@
   /** Whether a running turn takes a message between its steps: native and interactive Claude do; claude-sdk and
    * ACP read it only after the turn, so Steer would be Queue under another name. */
   let steers = $state(false);
+  /** The session this one was forked from or works for: Add to chat sends there. */
+  let parent = $state<string | null>(null);
 
   async function teed(chunk: LiveChunk): Promise<void> {
     if (!chunk.text) return;
@@ -677,7 +681,41 @@
         await api.compact(name, args === "" ? undefined : args);
       },
     },
+    {
+      name: "fork",
+      usage: "/fork [prompt]",
+      description: "A copy of this session in a tab of its own, with every tool; the prompt is its first",
+      run: async (args: string) => forkWith("fork", args),
+    },
+    {
+      name: "btw",
+      usage: "/btw <question>",
+      description: "Ask a copy of this session on the side: it only reads, and this session goes on",
+      run: async (args: string) => {
+        if (args === "") throw new Error("/btw needs a question");
+        await forkWith("btw", args);
+      },
+    },
   ];
+
+  /** Fork this session, send the fork its first prompt (its own tab streams the answer) and show it. */
+  async function forkWith(mode: "fork" | "btw", prompt: string): Promise<void> {
+    const fork = await api.fork(name, mode);
+    if (prompt !== "") void api.prompt(fork, prompt, () => undefined).catch(failed);
+    await onchange();
+    onfork?.(fork);
+  }
+
+  /** Send this fork's last answer to the session it was forked from, as your message. */
+  async function addToChat(): Promise<void> {
+    const answer = rows.findLast((r) => r.kind === "assistant")?.text;
+    if (parent === null || answer === undefined) return;
+    try {
+      await api.message(parent, `From ${name}:\n\n${answer}`, "interrupt");
+    } catch (e) {
+      failed(e);
+    }
+  }
 
   async function slash(line: string): Promise<void> {
     const [head = "", ...rest] = line.split(/\s+/);
@@ -688,14 +726,18 @@
       rows.push({ key: `l${liveCount++}`, kind: "error", local: true, text: `unknown slash command ${head} (try /help)` });
       return;
     }
-    busy = true;
+    // A command may run during this page's own prompt (/btw asks while it works): that prompt owns `busy`.
+    const owns = !busy;
+    if (owns) busy = true;
     try {
       await command.run(rest.join(" "));
     } catch (e) {
-      rows.push({ key: `l${liveCount++}`, kind: "error", local: true, text: e instanceof Error ? e.message : String(e) });
+      failed(e);
     } finally {
-      busy = false;
-      await reconcile().catch(() => undefined);
+      if (owns) {
+        busy = false;
+        await reconcile().catch(() => undefined);
+      }
       await onchange();
     }
   }
@@ -842,6 +884,7 @@
         if (running && !now) live = null;
         running = now;
         queued = status.queued;
+        parent = status.parent ?? null;
         steers = status.kind === "native" || status.kind === "claude-tty";
         moveRequest = status.directory_request;
       },
@@ -1107,6 +1150,15 @@
           disabled={stopping}
           title="Speech to text: what you say goes into the prompt, to edit before sending"
           >{stopping ? "Finishing…" : dictation !== null ? "Stop listening" : "Dictate"}</button
+        >
+      {/if}
+      {#if parent !== null}
+        <button
+          type="button"
+          data-testid="add-to-chat"
+          onclick={addToChat}
+          disabled={!rows.some((r) => r.kind === "assistant")}
+          title={`Send this session's last answer to ${parent}, as your message`}>Add to {parent}</button
         >
       {/if}
     </div>

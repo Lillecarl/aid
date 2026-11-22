@@ -215,11 +215,11 @@ async def test_slash_menu_lists_commands(page: Page, session_daemon: Paths, tmp_
     menu = page.get_by_test_id("slash-menu")
     await menu.wait_for(timeout=TIMEOUT * 1000)
     items = menu.get_by_test_id("slash-item")
-    assert await items.count() == 3
-    rendered = [await items.nth(i).text_content() for i in range(3)]
+    assert await items.count() == 5
+    rendered = [await items.nth(i).text_content() for i in range(5)]
     assert any("/help" in (t or "") and "List these commands" in (t or "") for t in rendered)
-    assert any("/cd" in (t or "") for t in rendered)
-    assert any("/compact" in (t or "") for t in rendered)
+    for command in ("/cd", "/compact", "/fork", "/btw"):
+        assert any(command in (t or "") for t in rendered)
     await box.press("Escape")
     await menu.wait_for(state="hidden", timeout=TIMEOUT * 1000)
     assert await box.input_value() == "/"
