@@ -106,6 +106,9 @@ case "$FAKE_CLAUDE_MODE" in
       esac
     done
     ;;
+  max_turns)
+    echo '{"type":"result","subtype":"error_max_turns","is_error":true}'
+    ;;
   deaf)
     echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}'
     exec sleep 30
@@ -195,7 +198,7 @@ async def test_prompt_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         output = await backend.prompt("hello", emit)
         assert backend.started().agent_session == FAKE_ID
     assert output.output == "hi there"
-    assert output.stop_reason == "success"
+    assert output.stop_reason == "end_turn"
     assert [event.text for event in events if isinstance(event, TextDelta)] == ["hi there"]
     assert "hello" in stdin_log.read_text()
     assert "--resume" not in argv_log.read_text()
@@ -304,7 +307,7 @@ async def test_allow_answer_completes_turn(tmp_path: Path, monkeypatch: pytest.M
     async with open_sdk(make_spec(tmp_path, fake, permission=PermissionMode.ALLOW), state) as backend:
         output = await backend.prompt("run echo hi", emit)
     assert output.output == "done"
-    assert output.stop_reason == "success"
+    assert output.stop_reason == "end_turn"
     [request] = [event for event in events if isinstance(event, PermissionRequest)]
     assert (request.tool_name, request.title) == ("Bash", "Run echo hi")
     assert request.input == {"command": "echo hi"}
@@ -326,7 +329,7 @@ async def test_deny_answer_refuses_turn(tmp_path: Path, monkeypatch: pytest.Monk
 
     async with open_sdk(make_spec(tmp_path, fake, permission=PermissionMode.DENY), state) as backend:
         output = await backend.prompt("run echo hi", emit)
-    assert output.stop_reason == "success"
+    assert output.stop_reason == "end_turn"
     [decision] = [event for event in events if isinstance(event, PermissionDecision)]
     assert (decision.option_id, decision.by) == ("deny", PermissionDecider.POLICY)
     stdin = stdin_log.read_text()
@@ -560,7 +563,7 @@ async def test_deltas_arrive_before_process_exit(tmp_path: Path, monkeypatch: py
             assert outputs == []
         assert seen == ["part one", "part two"]
         assert outputs[0].output == "part onepart two"
-        assert outputs[0].stop_reason == "success"
+        assert outputs[0].stop_reason == "end_turn"
 
 
 async def test_result_ends_the_turn_while_the_process_lingers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -578,7 +581,22 @@ async def test_result_ends_the_turn_while_the_process_lingers(tmp_path: Path, mo
         with anyio.fail_after(15):
             output = await backend.prompt("hello", emit)
     assert output.output == "done"
-    assert output.stop_reason == "success"
+    assert output.stop_reason == "end_turn"
+
+
+async def test_an_error_result_keeps_its_subtype(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`success` reads as every engine's `end_turn`; an error subtype is the stop reason as Claude named it."""
+    fake, _, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "max_turns")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+
+    async def emit(event: SessionEvent) -> None:
+        return None
+
+    async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+        output = await backend.prompt("hello", emit)
+    assert output.stop_reason == "error_max_turns"
 
 
 def test_spec_shape() -> None:

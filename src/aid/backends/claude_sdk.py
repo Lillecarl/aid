@@ -457,7 +457,9 @@ class ClaudeSdkBackend:
             case "result":
                 if not chunks and isinstance(message.result, str):
                     chunks.append(message.result)
-                return message.subtype or "end_turn"
+                # `success` is a turn that ended on its own: every engine names that `end_turn`, and plugins
+                # (forks, spawn, supervision) read it so. Error subtypes pass through.
+                return "end_turn" if message.subtype in ("success", "") else message.subtype
             case _:
                 return None
 
