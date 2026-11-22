@@ -10,12 +10,15 @@ import anyio
 import pytest
 
 import aid
+from aid.backends import claude_sdk, native
 from aid.daemon import Daemon
 from aid.paths import ENV_STATE_DIR
 from aid.plugins import ENV_PLUGINS_PATH
-from aid.protocol import CallPlugin, MessageEntry, Output, Usage
-from plugins.forks import PREAMBLE, is_fork
-from tests.conftest import py_spec
+from aid.protocol import CallPlugin, GetSpec, MessageEntry, Output, Usage
+from aid.spec import AgentSpecAdapter, ClaudeSdkSpec, NativeSpec
+from plugins.forks import BTW_NATIVE_TOOLS, CLAUDE_SESSION_FILE, HISTORY_FILE, PREAMBLE, btw_tools, is_fork
+from tests.conftest import acp_spec, py_spec
+from tests.test_claude_sdk import FAKE_CLAUDE, FAKE_ID
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
@@ -122,6 +125,88 @@ async def test_only_a_native_session_without_a_parent_may_fork(daemon: Paths, tm
         with pytest.raises(aid.AidError, match="cannot fork"):
             await fork("child")
         assert {info.name for info in await client.sessions()} == {"plain", "child"}
+
+
+async def person_fork(client: aid.Client, session: str, mode: str, caller: str | None = None) -> str:
+    args: dict[str, JsonValue] = {"session": session, "mode": mode}
+    name = await client.call(CallPlugin(plugin="forks", method="person_fork", args=args, caller=caller))
+    assert isinstance(name, str)
+    return name
+
+
+async def test_a_persons_fork_starts_from_the_parents_conversation(daemon: Paths, tmp_path: Path) -> None:
+    """echo counts the prompts it sees: the fork's first answer counts the parent's too. The fork outlives the
+    plugin's restart cleanup, which deletes only an agent's `.fork-` sessions."""
+    async with aid.connect(daemon) as client:
+        parent = await client.create("parent", py_spec(tmp_path, "agents:echo"))
+        await parent.run("one")
+        name = await person_fork(client, "parent", "fork")
+        answer = (await client.session(name).run("two")).output
+        infos = {info.name: info for info in await client.sessions()}
+    assert name.startswith("parent.branch-") and not is_fork(name)
+    assert answer == "turn 2: echo two"
+    assert infos[name].parent == "parent"
+
+
+async def test_a_btw_reads_only_what_its_parent_could(daemon: Paths, tmp_path: Path) -> None:
+    async with aid.connect(daemon) as client:
+        await client.create("coder", py_spec(tmp_path, "agents:coder"))
+        name = await person_fork(client, "coder", "btw")
+        spec = AgentSpecAdapter.validate_python(await client.call(GetSpec(session=name)))
+        narrow = py_spec(tmp_path, "agents:coder").model_copy(update={"tools": ["read", "s.*"]})
+        await client.create("narrow", narrow)
+        narrowed = AgentSpecAdapter.validate_python(
+            await client.call(GetSpec(session=await person_fork(client, "narrow", "btw")))
+        )
+    assert name.startswith("coder.btw-")
+    assert isinstance(spec, NativeSpec) and spec.tools == list(BTW_NATIVE_TOOLS)
+    assert isinstance(narrowed, NativeSpec) and narrowed.tools == ["read", "search", "skill"]
+
+
+async def test_only_a_person_forks_a_session_this_way(daemon: Paths, tmp_path: Path) -> None:
+    async with aid.connect(daemon) as client:
+        await client.create("parent", py_spec(tmp_path, "agents:echo"))
+        with pytest.raises(aid.AidError, match="only a person"):
+            await person_fork(client, "parent", "fork", caller="parent")
+        with pytest.raises(aid.AidError) as unsupported:
+            await client.create("acp", acp_spec(tmp_path))
+            await person_fork(client, "acp", "fork")
+        assert {info.name for info in await client.sessions()} == {"parent", "acp"}
+    assert unsupported.value.code == "unsupported"
+
+
+async def test_a_claude_sdk_session_forks_its_claude_conversation(daemon: Paths, tmp_path: Path) -> None:
+    """No snapshot from Claude Code's MCP server: the fork resumes a copy of the parent's Claude session, told by
+    the preamble what it is, and its answer comes back to the parent as a message."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    argv_log, stdin_log = tmp_path / "argv.log", tmp_path / "stdin.log"
+    env = {"FAKE_CLAUDE_ARGV": str(argv_log), "FAKE_CLAUDE_STDIN": str(stdin_log)}
+    spec = ClaudeSdkSpec(cwd=str(tmp_path), model="haiku", command=[str(fake)], env=env, aid_tools=False)
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            parent = await client.create("sdk", spec)
+            await parent.run("hello")
+            args: dict[str, JsonValue] = {"instructions": "check the claim"}
+            name = await client.call(CallPlugin(plugin="forks", method="fork", args=args, caller="sdk"))
+            entries = (await parent.history(limit=1000)).entries
+            while not any(isinstance(e.item, MessageEntry) for e in entries):
+                entries += (await parent.history(after=entries[-1].seq, wait=5)).entries
+    [message] = [e.item for e in entries if isinstance(e.item, MessageEntry)]
+    assert isinstance(name, str) and is_fork(name) and message.sender == name
+    assert f"--resume {FAKE_ID} --fork-session" in argv_log.read_text().splitlines()[-1]
+    assert PREAMBLE in stdin_log.read_text()
+
+
+def test_btw_ceiling_follows_the_parents() -> None:
+    assert btw_tools(None) == list(BTW_NATIVE_TOOLS)
+    assert btw_tools(["read", "shell"]) == ["read"]
+
+
+def test_the_files_read_are_the_engines() -> None:
+    assert HISTORY_FILE == native.HISTORY_FILE
+    assert CLAUDE_SESSION_FILE == claude_sdk.SESSION_ID_FILE
 
 
 async def test_a_restart_delivers_a_finished_forks_answer_and_reports_a_lost_one(
