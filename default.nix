@@ -59,13 +59,6 @@
     rev = "a25b10bd4b4daa1139e0c8e63c432fe4840945e1";
     narHash = "sha256-/qr82LO0kAjf6rCh4UeVH8jRPJMKSvM78xLIP40KgtQ=";
   },
-  httpx2 ? builtins.fetchTree {
-    type = "github";
-    owner = "pydantic";
-    repo = "httpx2";
-    rev = "71ae23be5448f859c2b4e21d9972ddfa7b8d759d";
-    narHash = "sha256-mEJHlG6skKkV90SfjTg+MHGkL7gnf3QLKLbWlTtEb9Q=";
-  },
 }:
 let
   inherit (pkgs) lib;
@@ -144,53 +137,6 @@ let
     self = python;
     packageOverrides = lib.composeExtensions (pkgs.callPackage ./nix/apsw.nix { }) (final: prev: {
       pyzmq = prev.pyzmq.override { inherit zeromq; };
-      dunamai = prev.dunamai.overridePythonAttrs {
-        version = "1.26.0";
-        src = builtins.fetchTree {
-          type = "github";
-          owner = "mtkennerly";
-          repo = "dunamai";
-          rev = "70939d32b2da9816f70fcddef544e54358135c30";
-          narHash = "sha256-YzLE0+/ZOROhWDVSBjWGdGmmMuMHOKP69zMnT8MKSvc=";
-        };
-      };
-      uv-dynamic-versioning = prev.uv-dynamic-versioning.overridePythonAttrs {
-        version = "0.14.0";
-        src = builtins.fetchTree {
-          type = "github";
-          owner = "ninoseki";
-          repo = "uv-dynamic-versioning";
-          rev = "46cb92b53a9b822cee62572a0a14aa0be7cd045d";
-          narHash = "sha256-4hfk9A4ZuiO8gevb5U6pTWkD5YKqk7J9I5eZ+KkfYX0=";
-        };
-        UV_DYNAMIC_VERSIONING_BYPASS = "0.14.0";
-        preCheck = prev.uv-dynamic-versioning.preCheck + ''
-          git init
-          git add .
-          git commit -m 'Source fixture for version tests'
-          unset UV_DYNAMIC_VERSIONING_BYPASS
-        '';
-      };
-      httpcore2 = prev.httpcore2.overridePythonAttrs {
-        version = "2.12.0";
-        src = httpx2;
-        dependencies = [
-          final.truststore
-          final.h11
-        ];
-        UV_DYNAMIC_VERSIONING_BYPASS = "2.12.0";
-      };
-      httpx2 = prev.httpx2.overridePythonAttrs {
-        version = "2.12.0";
-        src = httpx2;
-        dependencies = [
-          final.truststore
-          final.httpcore2
-          final.anyio
-          final.idna
-        ];
-        UV_DYNAMIC_VERSIONING_BYPASS = "2.12.0";
-      };
     });
   };
 
