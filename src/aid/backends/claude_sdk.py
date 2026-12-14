@@ -13,6 +13,7 @@ bridge URLs emit as a RemoteControl event. Measured protocol facts live in
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import math
@@ -21,6 +22,7 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import anyio
@@ -28,7 +30,6 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from aid.backends.acp import choose_permission
-from aid.backends.base import refuse_attachments
 from aid.backends.permissions import PermissionWaits
 from aid.env import agent_environment
 from aid.mcp import MCP_CONFIG_FILE, claude_config, claude_rules, session_servers, write_private
@@ -52,6 +53,7 @@ from aid.protocol import (
 )
 from aid.spec import PermissionMode, tool_group
 from aid.transcript import TranscriptEntry, items_from_entry
+from aid_agent.attachments import AttachmentStore, checked, kind_of
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -307,6 +309,20 @@ def _opens_turn(message: _SdkLine) -> bool:
     return message.type == "system" and message.subtype == "init"
 
 
+def user_content(text: str, attachments: Sequence[bytes]) -> JsonValue:
+    """A user message's content: `text` alone, or a text block then each attachment as an Anthropic `image` or
+    `document` block. Measured 2.1.346: both reach the model, and `--resume` sends them again. The API refuses an
+    empty text block, so none goes."""
+    if not attachments:
+        return text
+    blocks: list[JsonValue] = [{"type": "text", "text": text}] if text else []
+    for data in attachments:
+        media = checked(data)
+        source: dict[str, JsonValue] = {"type": "base64", "media_type": media, "data": base64.b64encode(data).decode()}
+        blocks.append({"type": "document" if kind_of(media) == "pdf" else "image", "source": source})
+    return blocks
+
+
 def sdk_argv(spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None = None) -> list[str]:
     """`claude -p` over stream-json NDJSON, resumed when a session id is persisted. With aid's tools, aid's MCP
     server comes in `mcp_config` and its tools need no permission. Its permission prompts come to aid as
@@ -365,7 +381,7 @@ class _Claude:
         """Whether no user message aid wrote can start another Claude turn."""
         return not self.lifecycle or all(state in TERMINAL_STATES for state in self.commands.values())
 
-    async def send_user(self, text: str) -> None:
+    async def send_user(self, content: JsonValue) -> None:
         """Write a user message stamped with a uuid. Registered before the write: a reader checking `settled`
         meanwhile must see it, or a turn could end with the message still to run."""
         ident = str(uuid.uuid4())
@@ -375,7 +391,7 @@ class _Claude:
                 {
                     "type": "user",
                     "uuid": ident,
-                    "message": {"role": "user", "content": text},
+                    "message": {"role": "user", "content": content},
                     "parent_tool_use_id": None,
                 }
             )
@@ -473,6 +489,8 @@ class ClaudeSdkBackend:
         self._totals: _Totals | None = None
         """The agent session's totals at its latest `result` (`USAGE_FILE`); None: not known."""
         self._usage_file = state_dir / USAGE_FILE
+        self._attachments = AttachmentStore(Path(state_dir))
+        """A prompt's attachments, kept where aid web serves them from; Claude keeps its own copy in its transcript."""
 
     def started(self) -> Started:
         return self._started
@@ -493,15 +511,19 @@ class ClaudeSdkBackend:
         self._spec = self._spec.model_copy(update=update)
 
     async def prompt(self, text: str, emit: Emit, attachments: Sequence[bytes] = ()) -> Output:
-        refuse_attachments("claude-sdk", attachments)
-        return await self._read_turn(emit, text=text)
+        content: JsonValue = text
+        if attachments:
+            store = self._attachments
+            await anyio.to_thread.run_sync(lambda: [store.put(data) for data in attachments])
+            content = await anyio.to_thread.run_sync(user_content, text, attachments)
+        return await self._read_turn(emit, content=content)
 
     async def _read_own(self, sink: _Sink, emit: Emit) -> Output:
         """The worker's reader of a turn Claude started by itself."""
         return await self._read_turn(emit, sink=sink)
 
-    async def _read_turn(self, emit: Emit, *, text: str | None = None, sink: _Sink | None = None) -> Output:
-        """Wait for a turn's end while the reader hands it lines: a prompt's (`text`, written here) or Claude's own
+    async def _read_turn(self, emit: Emit, *, content: JsonValue = None, sink: _Sink | None = None) -> Output:
+        """Wait for a turn's end while the reader hands it lines: a prompt's (`content`, written here) or Claude's own
         (`sink`, opened by the reader)."""
         stop_reason: str | None = None
         self._interrupted = False
@@ -510,7 +532,7 @@ class ClaudeSdkBackend:
         try:
             with scope:
                 if sink is None:
-                    sink = await self._begin_turn(text or "", emit)
+                    sink = await self._begin_turn(content or "", emit)
                 else:
                     sink.emit = emit
                     sink.attached.set()
@@ -571,7 +593,7 @@ class ClaudeSdkBackend:
     async def aclose(self) -> None:
         await self._stop(kill=False)
 
-    async def _begin_turn(self, text: str, emit: Emit) -> _Sink:
+    async def _begin_turn(self, content: JsonValue, emit: Emit) -> _Sink:
         """Send the turn's user line and wait for the turn's first line: `system init` (2.1.330), or the message's
         `command_lifecycle` `queued` (2.1.346). A turn Claude started that the worker has not opened yet becomes
         this prompt's: Claude joins the message to it (measured 2.1.346).
@@ -590,7 +612,7 @@ class ClaudeSdkBackend:
             sink.emit = emit
             sink.attached.set()
             with contextlib.suppress(OSError, anyio.BrokenResourceError, anyio.ClosedResourceError):
-                await claude.send_user(text)
+                await claude.send_user(content)
                 if not claude.remote_sent:
                     claude.remote_sent = True
                     self._rc_id = uuid.uuid4().hex

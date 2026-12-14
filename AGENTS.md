@@ -285,7 +285,8 @@ on reusable decisions and current boundaries; put long investigations and dated 
   message; Responses `input_image` / `input_file`, a tool's inside its `function_call_output`; Anthropic `image` /
   `document` block, a tool's inside its `tool_result`; Gemini `inlineData` by media type, a tool's in its
   `functionResponse.parts` (beside it as a user part: junk-led answers). `Backend.prompt(text, emit, attachments)`:
-  native stores and sends; other engines `attachments_unsupported`. A fork copies its parent's (`AttachmentStore.take`).
+  native stores and sends; claude-sdk (#84) stores them too and writes them as `image` / `document` blocks in its
+  stream-json user line (`claude_sdk.user_content`, no model gate); ACP `attachments_unsupported`. A fork copies its parent's (`AttachmentStore.take`).
   `Prompt.attachments` (base64; `Session.run/stream(attachments=)`, `aid prompt --attach`): the daemon checks them
   (`attachments.refs`) and records `PromptEntry.attachments` (`AttachmentRef`), the worker decodes them to the backend.
   Before #72 the names said image: stored `part_kind: image` (kept as stored: the resent prefix keeps its bytes),

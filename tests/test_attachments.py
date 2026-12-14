@@ -10,11 +10,12 @@ import zlib
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
+import anyio
 import httpx2
 import pytest
 
 from aid.backends.acp import AcpBackend
-from aid.backends.claude_sdk import ClaudeSdkBackend
+from aid.backends.claude_sdk import open_sdk, user_content
 from aid.backends.permissions import PermissionWaits
 from aid.coding import CODING, Coding, read
 from aid.protocol import AidError, AttachmentRef, Prompt, PromptEntry, ToolCall
@@ -54,6 +55,7 @@ from aid_agent.model import (
 from aid_models.prices import ENV_PRICES
 from aid_models.transport import Provider
 from tests.models import TestModel
+from tests.test_claude_sdk import make_spec, write_fake
 from tests.test_google_model import chunk
 from tests.test_model import serve_wire, sse
 from tests.test_native_backend import backend, stored
@@ -64,7 +66,6 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
-    from aid.backends.base import Backend
     from aid.protocol import SessionEvent
     from aid_agent.messages import ModelMessage
 
@@ -103,6 +104,10 @@ def pdf(text: str = "The secret word is PINEAPPLE.") -> bytes:
     out += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
     out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     return out
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
 
 
 def test_a_pdf_is_an_attachment_with_its_own_limit(tmp_path: Path) -> None:
@@ -711,9 +716,35 @@ async def test_read_hands_an_image_file_to_the_model(tmp_path: Path, keeps: bool
         assert [e.attachments for e in returned] == [[]]
 
 
-@pytest.mark.parametrize("engine", [AcpBackend, ClaudeSdkBackend])
-async def test_other_engines_refuse_images(engine: type[Backend]) -> None:
-    session = object.__new__(engine)
+async def test_acp_refuses_attachments() -> None:
+    session = object.__new__(AcpBackend)
     with pytest.raises(AidError) as refused:
         await session.prompt("see", emit, [png()])
     assert refused.value.code == "attachments_unsupported"
+
+
+async def test_claude_sdk_sends_attachments_as_content_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+        await backend.prompt("see", emit, [png(), pdf()])
+    line = json.loads(stdin_log.read_text().splitlines()[0])
+    assert line["message"]["content"] == [
+        {"type": "text", "text": "see"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(png())}},
+        {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": b64(pdf())}},
+    ]
+    # Where aid web reads a prompt's attachments from.
+    for data in (png(), pdf()):
+        assert (tmp_path / "state" / "attachments" / hashlib.sha256(data).hexdigest()).read_bytes() == data
+
+
+def test_claude_sdk_content_without_attachments_is_the_text() -> None:
+    assert user_content("hi", []) == "hi"
+    assert user_content("", [png()]) == [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(png())}}
+    ]
+    with pytest.raises(AidError) as refused:
+        user_content("hi", [b"not an image"])
+    assert refused.value.code == "bad_attachment"

@@ -14,6 +14,12 @@ message per line.
 ## Inbound (stdin)
 
 - `{"type":"user","message":{"role":"user","content":"text"}}` starts a turn.
+- `content` may also be a list of Anthropic content blocks (aid#84, 2.1.346):
+  a `text` block, then each attachment as an `image` or `document` block with
+  a `base64` source. Haiku read both a PNG and a PDF. Claude's transcript keeps
+  the blocks, so a `--resume`d process sends them again. A list message gets
+  `command_lifecycle` lines as a string message does. aid also keeps each
+  attachment in the session dir, where aid web serves it.
 - `{"type":"control_request","request":{"subtype":"remote_control","enabled":true},"request_id":"..."}`:
   enables the bridge mid-session. The answer arrives on stdout as
   `control_response` with `session_url`, `connect_url`, `environment_id`,
@@ -203,4 +209,5 @@ The protocol is internal to Anthropic's apps; aid would attach posing as
 - `say hi` on Opus 5.5: $0.18. `run echo hi` + RC enable on Haiku: $0.006.
 - aid#83 usage probes on Haiku, five runs: about $0.15.
 - Plugin UI probes (aid#89) on Haiku, two runs: $0.08.
+- Attachment probes (aid#84) on Haiku: a raw run of two turns, $0.05; aid's backend, two turns, about $0.05.
   Spike discipline: Haiku, microscopic prompts, batch questions per run.
