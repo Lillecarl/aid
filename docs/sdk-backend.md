@@ -134,6 +134,28 @@ questions), a timeout, or the person declining. A turn cancel sends nothing,
 as for any ask. Input that does not parse as above asks Yes/No, as any tool
 does.
 
+## Usage (aid#83)
+
+Measured 2026-12-14 on 2.1.346, Haiku: three turns in one process (text, a
+Bash call, a Task subagent), then one more in a process resuming the session.
+
+- `result.usage`: the main agent's requests of this turn only, no subagents.
+  `usage.iterations` holds the turn's last request alone.
+- `result.modelUsage` and `total_cost_usd`: the agent session's running
+  totals per model, subagents included. A `--resume` starts from the totals
+  before it: they cover the session, not the process.
+- `outputTokens` includes `thinkingTokens`. `num_turns` counts the main
+  agent's requests. `system init` names the main model as `modelUsage` keys it.
+
+aid records per turn what the totals grew by since the previous `result`
+(subagents included), and keeps them in `claude-usage.json` beside the
+session id, so a worker restart counts on. With no totals before (a fork's
+first turn, a session from before aid kept them) tokens and cost are unknown;
+context and models still come. An interrupted turn's `error_during_execution`
+`result` carries the totals too (measured live through aid's backend); a turn
+killed before its `result` shows its spend in the next turn's. Context is the last request: input, cache reads and
+writes, output; size is the main model's `contextWindow`.
+
 ## Resume and abort
 
 - `--resume <session-id>` continues the on-disk transcript
@@ -150,4 +172,5 @@ does.
 ## Spend log
 
 - `say hi` on Opus 5.5: $0.18. `run echo hi` + RC enable on Haiku: $0.006.
+- aid#83 usage probes on Haiku, five runs: about $0.15.
   Spike discipline: Haiku, microscopic prompts, batch questions per run.

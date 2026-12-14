@@ -719,6 +719,11 @@ export interface QuestionAnswer1 {
  * - opencode 1.x: the turn's last model response only.
  * - Native: the run, every request. `input_tokens` follows the provider: Chat Completions counts cache reads
  *   in it, Anthropic's Messages API does not.
+ * - claude-sdk (Claude Code 2.1.346, measured 2026-12-14): every model call of the turn, subagents included:
+ *   what the session totals in `result.modelUsage` grew by. `requests` counts the main agent's alone
+ *   (`num_turns`). Tokens and cost are None when the totals before are unknown (a fork's first turn, a resumed
+ *   session from before aid kept them). `context_used` is the main agent's last request, output included;
+ *   `context_size` its model's `contextWindow`.
  *
  * `context_used`/`context_size` come from the agent's own report for ACP. The native backend sets them
  * itself: `context_size` is the session's context gauge (`max_context`, half the model window by default) and

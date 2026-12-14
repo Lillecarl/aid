@@ -34,6 +34,7 @@ from aid.env import agent_environment
 from aid.mcp import MCP_CONFIG_FILE, claude_config, claude_rules, session_servers, write_private
 from aid.protocol import (
     AidError,
+    Cost,
     Output,
     PermissionChoice,
     PermissionDecider,
@@ -47,6 +48,7 @@ from aid.protocol import (
     TextDelta,
     ThoughtDelta,
     ToolCall,
+    Usage,
 )
 from aid.spec import PermissionMode, tool_group
 from aid.transcript import TranscriptEntry, items_from_entry
@@ -67,6 +69,9 @@ log = structlog.get_logger(__name__)
 
 SESSION_ID_FILE = "claude-session-id"
 """The `system init` session id, stable across processes: `--resume` continues it."""
+
+USAGE_FILE: Final = "claude-usage.json"
+"""The agent session's totals at its latest `result` (`_Totals`): the next turn's spend is what they grow by."""
 
 STDERR_FILE: Final = "claude-stderr.log"
 """The running process's stderr, truncated at each start: a file needs no reader while the process idles."""
@@ -188,11 +193,99 @@ class _ControlAnswer(_Lenient):
     response: _RemoteUrls | str | None = None
 
 
+class ModelTotals(_Lenient):
+    """One model's entry in a `result` line's `modelUsage`: the agent session's running totals, subagents
+    included, carried over a `--resume` (measured 2.1.346). `outputTokens` includes `thinkingTokens`."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    input_tokens: int = Field(default=0, validation_alias="inputTokens")
+    output_tokens: int = Field(default=0, validation_alias="outputTokens")
+    cache_read_tokens: int = Field(default=0, validation_alias="cacheReadInputTokens")
+    cache_write_tokens: int = Field(default=0, validation_alias="cacheCreationInputTokens")
+    thought_tokens: int = Field(default=0, validation_alias="thinkingTokens")
+    cost: float = Field(default=0.0, validation_alias="costUSD")
+    context_window: int | None = Field(default=None, validation_alias="contextWindow")
+
+
+_COUNTS: Final = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "thought_tokens", "cost")
+
+
+class _Request(_Lenient):
+    """One model request in a `result`'s `usage.iterations`: the turn's last one alone (measured 2.1.346)."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+
+
+class _ResultUsage(_Lenient):
+    iterations: list[_Request] = Field(default_factory=list[_Request])
+
+
+class _Totals(_Lenient):
+    """`USAGE_FILE`: what the agent session had spent at its latest `result`."""
+
+    session: str | None = None
+    """None: a session started fresh, whatever id Claude gives it; its totals start at zero."""
+    models: dict[str, ModelTotals] = Field(default_factory=dict[str, ModelTotals])
+
+
+def spent(before: dict[str, ModelTotals], after: dict[str, ModelTotals]) -> dict[str, ModelTotals] | None:
+    """What each model spent between two `modelUsage` totals; None when a total shrank (another session's)."""
+    result: dict[str, ModelTotals] = {}
+    for model, now in after.items():
+        then = before.get(model, ModelTotals())
+        grown = {name: getattr(now, name) - getattr(then, name) for name in _COUNTS}
+        if any(value < 0 for value in grown.values()):
+            return None
+        if any(grown.values()):
+            result[model] = ModelTotals.model_validate(grown)
+    return result
+
+
+def turn_usage(spend: dict[str, ModelTotals] | None, requests: int | None, last: _SdkLine, model: str | None) -> Usage:
+    """A turn's Usage: tokens and cost from `spend` (None: unknown), context from its last `result`. Context
+    counts the main agent's last request whole, output included: what the next request resends."""
+    window = last.model_usage.get(model or "") or (
+        next(iter(last.model_usage.values())) if len(last.model_usage) == 1 else None
+    )
+    final = last.usage.iterations[-1] if last.usage and last.usage.iterations else None
+
+    def total(name: str) -> int | None:
+        return None if spend is None else sum(getattr(each, name) for each in spend.values())
+
+    return Usage(
+        input_tokens=total("input_tokens"),
+        output_tokens=total("output_tokens"),
+        cache_read_tokens=total("cache_read_tokens"),
+        cache_write_tokens=total("cache_write_tokens"),
+        thought_tokens=total("thought_tokens"),
+        requests=requests,
+        models=list(spend) if spend else ([model] if model else []),
+        context_used=final.input_tokens
+        + final.cache_read_input_tokens
+        + final.cache_creation_input_tokens
+        + final.output_tokens
+        if final
+        else None,
+        context_size=window.context_window if window else None,
+        cost=None if spend is None else Cost(amount=sum(each.cost for each in spend.values()), currency="USD"),
+    )
+
+
 class _SdkLine(TranscriptEntry):
     """One NDJSON line of `claude -p --output-format stream-json`. A `user` or `assistant` line is shaped as a
     transcript entry (`tool_use_result` in snake case); the other types add the fields below."""
 
     session_id: str = ""
+    model: str = ""
+    """A `system init`'s main model."""
+    num_turns: int | None = None
+    """A `result`'s count of the main agent's model requests in its turn."""
+    usage: _ResultUsage | None = None
+    model_usage: dict[str, ModelTotals] = Field(default_factory=dict[str, ModelTotals], alias="modelUsage")
     tools: list[str] = Field(default_factory=list[str])
     event: _StreamEvent | None = None
     parent_tool_use_id: str | None = None
@@ -328,6 +421,11 @@ class _Sink:
     done: anyio.Event = field(default_factory=anyio.Event)
     reason: str | None = None
     """The latest `result`'s stop reason. The turn ends at one once every message aid wrote is terminal."""
+    before: dict[str, ModelTotals] | None = None
+    """The session's totals before the turn's first `result` that carried any; None: unknown."""
+    last: _SdkLine | None = None
+    """The turn's latest `result` that carried totals."""
+    requests: int | None = None
     eof: bool = False
     error: Exception | None = None
 
@@ -370,6 +468,11 @@ class ClaudeSdkBackend:
         """Text deltas streamed the content block whose finished `assistant` line comes next."""
         self._tools: list[SessionTool] = []
         """What the latest `system init` listed."""
+        self._model: str | None = None
+        """What the latest `system init` named as the main model."""
+        self._totals: _Totals | None = None
+        """The agent session's totals at its latest `result` (`USAGE_FILE`); None: not known."""
+        self._usage_file = state_dir / USAGE_FILE
 
     def started(self) -> Started:
         return self._started
@@ -430,6 +533,9 @@ class ClaudeSdkBackend:
         if self._interrupted:
             stop_reason = "cancelled"
         self._interrupting = False
+        if sink is not None and sink.last is not None:
+            spend = None if sink.before is None else spent(sink.before, sink.last.model_usage)
+            await emit(turn_usage(spend, sink.requests, sink.last, self._model))
         return Output(output="".join(sink.chunks) if sink else "", stop_reason=stop_reason or "cancelled")
 
     async def cancel(self) -> None:
@@ -525,6 +631,13 @@ class ClaudeSdkBackend:
         ):
             return claude
         await self._stop(kill=claude is not None and claude.process.returncode is None)
+        if self._started.agent_session is None and self._spec.fork_from is None:
+            self._totals = _Totals()
+        elif self._totals is None and await self._usage_file.exists():
+            try:
+                self._totals = _Totals.model_validate_json(await self._usage_file.read_text())
+            except ValidationError:
+                log.warning("sdk_usage_file_unreadable", exc_info=True)
         argv = sdk_argv(self._spec, resume=self._started.agent_session, mcp_config=self._mcp_config)
         env = agent_environment(self._spec.env, inherit=self._spec.inherit_env)
         stderr = await anyio.open_file(self._stderr_file, "wb")
@@ -662,6 +775,8 @@ class ClaudeSdkBackend:
                 if message.session_id:
                     await self._id_file.write_text(message.session_id)
                     self._started = self._started.model_copy(update={"agent_session": message.session_id})
+                if message.model:
+                    self._model = message.model
                 if "tools" in message.model_fields_set:
                     self._tools = [
                         SessionTool(name=name, group=tool_group(name, "claude"), asks=False) for name in message.tools
@@ -720,11 +835,26 @@ class ClaudeSdkBackend:
             case "result":
                 if not chunks and isinstance(message.result, str):
                     chunks.append(message.result)
+                await self._count(message, sink)
                 # `success` is a turn that ended on its own: every engine names that `end_turn`, and plugins
                 # (forks, spawn, supervision) read it so. Error subtypes pass through.
                 return "end_turn" if message.subtype in ("success", "") else message.subtype
             case _:
                 return None
+
+    async def _count(self, message: _SdkLine, sink: _Sink) -> None:
+        """Fold a `result`'s totals into its turn, and keep them as the session's baseline for the next."""
+        if message.num_turns is not None:
+            sink.requests = (sink.requests or 0) + message.num_turns
+        if not message.model_usage:
+            return  # What this part spent shows in the next result's totals.
+        if sink.last is None:
+            totals = self._totals
+            known = totals is not None and totals.session in (None, message.session_id)
+            sink.before = totals.models if known and totals is not None else None
+        sink.last = message
+        self._totals = _Totals(session=message.session_id or None, models=message.model_usage)
+        await self._usage_file.write_text(self._totals.model_dump_json())
 
     async def _answer_tool(
         self,

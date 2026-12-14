@@ -694,7 +694,9 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   AskUserQuestion (#82) is a form: `PermissionRequest.questions`, no options, answered by `AnswerPermission.answers`
   (question text → `QuestionAnswer` picks + words; `answers_problem` checks it in daemon and worker; page form,
   `aid answer --answer N=VALUE`, supervisor `answers`) → allow + `updatedInput.answers`; else a deny saying why
-  (`docs/sdk-backend.md`). Its tools come from each prompt's `system init`; the worker sends `ToolsReported` before the prompt's reply when
+  (`docs/sdk-backend.md`). Usage (#83): a turn's spend = growth of `result.modelUsage` session totals (subagents
+  in; `--resume` keeps them), baseline `claude-usage.json`; no baseline → tokens/cost None. Its tools come from each
+  prompt's `system init`; the worker sends `ToolsReported` before the prompt's reply when
   they change. ACP lists no tools: the daemon learns each name from a `PermissionRequest`
   (`_learn_tool`, `tool_group` in spec.py, no `acp` import in the daemon) and `AcpSpec.mode_for` answers it,
   changed live through the worker. aid answers only what the agent asks.

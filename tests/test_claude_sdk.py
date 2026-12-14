@@ -10,7 +10,14 @@ import pytest
 from pydantic import JsonValue, ValidationError
 
 from aid.backends import claude_sdk
-from aid.backends.claude_sdk import SESSION_ID_FILE, ClaudeSdkBackend, open_sdk
+from aid.backends.claude_sdk import (
+    SESSION_ID_FILE,
+    USAGE_FILE,
+    ClaudeSdkBackend,
+    ModelTotals,
+    open_sdk,
+    spent,
+)
 from aid.mcp import AID_TOOLS_RULE, MCP_CONFIG_FILE
 from aid.protocol import (
     AidError,
@@ -24,6 +31,7 @@ from aid.protocol import (
     TextDelta,
     ThoughtDelta,
     ToolCall,
+    Usage,
 )
 from aid.spec import BUILTIN_MCP_SERVER, AgentKind, ClaudeSdkSpec, PermissionMode
 
@@ -94,6 +102,24 @@ if [ "$FAKE_CLAUDE_MODE" = persist ]; then
   echo "exited on eof" >> "$FAKE_CLAUDE_STDIN"
   exit 0
 fi
+# Session totals in each result, as claude 2.1.346 reports them: they grow by one turn's spend each, from FAKE_SPENT.
+if [ "$FAKE_CLAUDE_MODE" = usage ]; then
+  n=${FAKE_SPENT:-0}
+  while read line; do
+    echo "$line" >> "$FAKE_CLAUDE_STDIN"
+    case "$line" in *'"type": "user"'*)
+      n=$((n+1))
+      echo '{"type":"system","subtype":"init","session_id":"sess-123","model":"claude-haiku-4-5","tools":["Bash"]}'
+      [ "$n" = "${FAKE_BARE:-}" ] && echo '{"type":"result","subtype":"success","result":"bare"}' && continue
+      echo '{"type":"result","subtype":"success","result":"turn '$n'","session_id":"sess-123","num_turns":2,'\
+'"usage":{"input_tokens":8,"iterations":[{"input_tokens":8,"cache_read_input_tokens":1000,'\
+'"cache_creation_input_tokens":100,"output_tokens":20}]},"modelUsage":{"claude-haiku-4-5":{"inputTokens":'$((10*n))','\
+'"outputTokens":'$((50*n))',"cacheReadInputTokens":'$((2000*n))',"cacheCreationInputTokens":'$((100*n))','\
+'"thinkingTokens":'$((30*n))',"costUSD":0.0'$n',"contextWindow":200000}}}' ;;
+    esac
+  done
+  exit 0
+fi
 # Lifecycle modes, as claude 2.1.346 reports each user message by the uuid it came with (msg_lifecycle_v1).
 user() {  # the next user line's uuid; other lines (the Remote Control enable, answers) are only logged
   while read line; do
@@ -117,9 +143,9 @@ case "$FAKE_CLAUDE_MODE" in
   late)  # after the last model request: a Claude turn of its own right after the result, then turns as persist
     p=$(user); life $p queued; life $p started; echo "$init"; say "first"
     s=$(user); life $s queued
-    echo '{"type":"result","subtype":"success","result":"first"}'
+    echo '{"type":"result","subtype":"success","result":"first","num_turns":1,"modelUsage":{"m":{"inputTokens":10}}}'
     life $p completed; life $s started; echo "$init"; say "second"
-    echo '{"type":"result","subtype":"success","result":"second"}'
+    echo '{"type":"result","subtype":"success","result":"second","num_turns":1,"modelUsage":{"m":{"inputTokens":25}}}'
     life $s completed
     n=1
     while u=$(user) && [ -n "$u" ]; do
@@ -749,12 +775,16 @@ async def test_an_unanswered_interrupt_kills_after_its_grace(tmp_path: Path, mon
     assert len(argv_log.read_text().splitlines()) == 2
 
 
-async def steer_when(backend: ClaudeSdkBackend, prompt: str, text: str, ready: anyio.Event) -> tuple[Output, bool]:
+async def steer_when(
+    backend: ClaudeSdkBackend, prompt: str, text: str, ready: anyio.Event, events: list[SessionEvent] | None = None
+) -> tuple[Output, bool]:
     """Run a prompt, steer `text` into it once `ready` is set: the prompt's output and whether the steer was taken."""
     outputs: list[Output] = []
     taken: list[bool] = []
 
     async def emit(event: SessionEvent) -> None:
+        if events is not None:
+            events.append(event)
         if isinstance(event, ToolCall | TextDelta):
             ready.set()
 
@@ -794,13 +824,17 @@ async def test_a_late_steer_is_read_as_part_of_its_turn(tmp_path: Path, monkeypa
     async def emit(event: SessionEvent) -> None:
         pass
 
+    events: list[SessionEvent] = []
     with anyio.fail_after(15):
         async with open_sdk(make_spec(tmp_path, fake), state) as backend:
-            output, taken = await steer_when(backend, "hello", "one more", anyio.Event())
+            output, taken = await steer_when(backend, "hello", "one more", anyio.Event(), events)
             after = await backend.prompt("again", emit)
     assert taken
     assert (output.output, output.stop_reason) == ("firstsecond", "end_turn")
     assert after.output == "turn2"
+    # One Usage for the turn, covering both of its results.
+    (usage,) = [event for event in events if isinstance(event, Usage)]
+    assert (usage.input_tokens, usage.requests, usage.models) == (25, 2, ["m"])
 
 
 async def test_a_turn_claude_starts_by_itself_is_a_turn_of_its_own(
@@ -945,6 +979,78 @@ async def test_one_process_serves_every_turn(tmp_path: Path, monkeypatch: pytest
     # Remote Control is enabled once per process, not per turn.
     assert stdin.count('"remote_control"') == 1
     assert stdin.rstrip().endswith("exited on eof")
+
+
+async def usages(state: anyio.Path, spec: ClaudeSdkSpec, prompts: int) -> list[Usage]:
+    events: list[SessionEvent] = []
+
+    async def emit(event: SessionEvent) -> None:
+        events.append(event)
+
+    with anyio.fail_after(15):
+        async with open_sdk(spec, state) as backend:
+            for _ in range(prompts):
+                await backend.prompt("go", emit)
+    return [event for event in events if isinstance(event, Usage)]
+
+
+async def test_each_turn_records_what_it_spent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `result`'s totals cover the whole agent session, so a turn's Usage is what they grew by: across a worker
+    restart too, from the totals kept in the state dir. Context is the last request's; tokens unknown without a
+    baseline, never the session's whole total."""
+    fake, _, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "usage")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    spec = make_spec(tmp_path, fake)
+    one_turn = {
+        "input_tokens": 10,
+        "output_tokens": 50,
+        "cache_read_tokens": 2000,
+        "cache_write_tokens": 100,
+        "thought_tokens": 30,
+        "requests": 2,
+        "models": ["claude-haiku-4-5"],
+        "context_used": 1128,
+        "context_size": 200000,
+    }
+
+    first = await usages(state, spec, 2)
+    monkeypatch.setenv("FAKE_SPENT", "2")
+    restarted = await usages(state, spec, 1)
+    for usage in [*first, *restarted]:
+        assert usage.model_dump(include=set(one_turn)) == one_turn
+        assert usage.cost is not None and usage.cost.currency == "USD"
+        assert usage.cost.amount == pytest.approx(0.01)
+    assert len(first) == 2 and len(restarted) == 1
+
+    await (state / USAGE_FILE).unlink()
+    monkeypatch.setenv("FAKE_SPENT", "5")
+    (unknown,) = await usages(state, spec, 1)
+    assert (unknown.input_tokens, unknown.output_tokens, unknown.cost) == (None, None, None)
+    assert (unknown.models, unknown.requests, unknown.context_used) == (["claude-haiku-4-5"], 2, 1128)
+
+
+async def test_a_result_without_totals_counts_in_the_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, _, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "usage")
+    monkeypatch.setenv("FAKE_BARE", "2")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    first, third = await usages(state, make_spec(tmp_path, fake), 3)
+    assert (first.input_tokens, third.input_tokens) == (10, 20)
+    assert third.cost is not None and third.cost.amount == pytest.approx(0.02)
+
+
+def test_totals_that_shrink_are_another_sessions() -> None:
+    before = {"m": ModelTotals(input_tokens=10, cost=0.5)}
+    assert spent(before, {"m": ModelTotals(input_tokens=4, cost=0.6)}) is None
+    grown = spent(before, {"m": ModelTotals(input_tokens=12, cost=0.5), "sub": ModelTotals(output_tokens=3)})
+    assert grown is not None
+    assert {name: each.model_dump(exclude_defaults=True) for name, each in grown.items()} == {
+        "m": {"input_tokens": 2},
+        "sub": {"output_tokens": 3},
+    }
 
 
 async def test_a_dead_process_is_resumed_by_the_next_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
