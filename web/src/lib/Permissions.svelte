@@ -157,6 +157,22 @@
       >
     </form>
   {/if}
+  {#if status.kind === "claude-sdk"}
+    <label class="supervisor">
+      <input
+        type="checkbox"
+        checked={status.plan ?? false}
+        disabled={busy}
+        data-testid="plan-mode"
+        onchange={(e) => {
+          const on = e.currentTarget.checked;
+          void change(() => api.setPlan(name, on));
+        }}
+      />
+      Plan first
+      <span class="muted">each turn starts in plan mode; Claude's plan waits for your approval before it acts</span>
+    </label>
+  {/if}
   {#if status.kind === "native"}
     <fieldset data-testid="sandbox">
       <legend>

@@ -385,11 +385,14 @@ class ClaudeSdkSpec(_Spec):
     permission: PermissionMode = PermissionMode.DENY
     """How aid answers what Claude Code asks (`can_use_tool`) about a tool `tool_permissions` does not name."""
     tool_permissions: dict[str, PermissionMode] = Field(default_factory=dict[str, PermissionMode])
-    """Modes by Claude Code tool name, as Claude's own rules: allow and deny as `--allowedTools` and
-    `--disallowedTools` (a denied tool leaves the model's list), ask as a `permissions.ask` setting, which Claude
-    asks aid and aid asks a person. A tool it does not name follows Claude's own defaults."""
+    """Modes by Claude Code tool name, as Claude's own rules: deny as `--disallowedTools` (the tool leaves the
+    model's list), allow and ask as live settings (`apply_flag_settings`); Claude asks aid what an ask rule names,
+    and aid asks a person. A tool it does not name follows Claude's own defaults."""
     permission_timeout: Annotated[float, Field(gt=0)] = 1800
     """Seconds an `ask` request waits for a person before it is refused."""
+    plan: bool = False
+    """Claude plans before it acts: each turn starts in Claude Code's plan mode, and its plan (`ExitPlanMode`) waits
+    for a person's approval, whatever `permission` says, unless `tool_permissions` names ExitPlanMode."""
     fork_from: str | None = None
     """A Claude session id this session starts as a copy of: its first process runs `--resume ID --fork-session`,
     later ones resume its own id."""

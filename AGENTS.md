@@ -706,7 +706,11 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   `unsupported`), the worker's `RewindBackend.rewind` writes `claude-resume-at` and ends the process, the next
   resumes the same Claude session with `--resume-session-at` (removed at its first `system init`); then the daemon
   appends `Lifecycle(rewound, detail=turn)`. History only grows: the page dims the rows between that turn and the
-  mark. Its tools come from each
+  mark. Plan mode (#87, `ClaudeSdkSpec.plan`; `SetPlan` op `plan`: control, page "Plan first", `aid plan`, plugin
+  `manage`; never agents; `Lifecycle(planning)`, `SessionStatus.plan`): `set_permission_mode` before a turn's user
+  line while `_Claude.mode` differs (None after an approved plan: Claude left plan mode itself); `ExitPlanMode` →
+  `PermissionRequest.plan` card (`PLAN_OPTIONS`) that waits even under `allow` unless `tool_permissions` names it;
+  refused → deny carrying the person's `text`, Claude keeps planning. Its tools come from each
   prompt's `system init`; the worker sends `ToolsReported` before the prompt's reply when
   they change. ACP lists no tools: the daemon learns each name from a `PermissionRequest`
   (`_learn_tool`, `tool_group` in spec.py, no `acp` import in the daemon) and `AcpSpec.mode_for` answers it,

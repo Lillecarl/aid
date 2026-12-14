@@ -54,6 +54,7 @@ from aid.protocol import (
     SetHidden,
     SetModel,
     SetPermissions,
+    SetPlan,
     SetSandbox,
     SetSupervisor,
     SetTags,
@@ -105,6 +106,7 @@ type PageRequest = Annotated[
     | AnswerPermission
     | SetPermissions
     | SetModel
+    | SetPlan
     | Rewind
     | SetSandbox
     | SetSupervisor

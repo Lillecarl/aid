@@ -96,6 +96,7 @@ NEEDS: Final[dict[str, Grant]] = {
     "sandbox": Grant.MANAGE,
     "set_model": Grant.MANAGE,
     "rewind": Grant.MANAGE,
+    "plan": Grant.MANAGE,
     "supervisor": Grant.MANAGE,
     "tags": Grant.MANAGE,
     "note": Grant.MANAGE,

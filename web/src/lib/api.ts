@@ -389,6 +389,11 @@ export async function setModel(name: string, model: string): Promise<void> {
   await call({ op: "set_model", session: name, model });
 }
 
+/** Turn a claude-sdk session's plan mode on or off, from its next turn on. */
+export async function setPlan(name: string, plan: boolean): Promise<void> {
+  await call({ op: "plan", session: name, plan });
+}
+
 /** Take a session back to the end of an earlier turn; the history keeps the turns after it, marked. */
 export async function rewind(name: string, turn: string): Promise<void> {
   await call({ op: "rewind", session: name, turn });

@@ -93,13 +93,22 @@ STOP_GRACE: Final = 5.0
 """Seconds a process has to exit on closed stdin when the session stops, before aid kills it."""
 
 CONTROL_TIMEOUT: Final = 30.0
-"""Seconds a control request aid waits on (`set_model`, `apply_flag_settings`) has for its answer."""
+"""Seconds a control request aid waits on (`set_model`, `set_permission_mode`, `apply_flag_settings`) has for its
+answer."""
 
 SDK_OPTIONS: Final = [
     PermissionChoice(option_id="allow", name="Yes", kind="allow_once"),
     PermissionChoice(option_id="deny", name="No", kind="reject_once"),
 ]
 """Answers to a `can_use_tool` prompt. Kinds mirror ACP's, so `choose_permission` picks the policy answer."""
+
+PLAN_OPTIONS: Final = [
+    PermissionChoice(option_id="allow", name="Approve plan", kind="allow_once"),
+    PermissionChoice(option_id="deny", name="Keep planning", kind="reject_once"),
+]
+"""Answers to Claude's plan (`ExitPlanMode`)."""
+
+EXIT_PLAN_MODE: Final = "ExitPlanMode"
 
 
 class _Lenient(BaseModel):
@@ -394,6 +403,9 @@ class _Claude:
     """Its argv without `--resume` and `--model`: a change means a new process."""
     model: str
     """The model it runs: `--model` at start, then each `set_model` it took."""
+    mode: str | None = "default"
+    """Claude's permission mode: `default` at start, then each `set_permission_mode` it took; None after Claude left
+    plan mode by itself (an approved plan)."""
     stdin_lock: anyio.Lock = field(default_factory=anyio.Lock)
     """A cancel's interrupt and the turn's permission answers write from different tasks."""
     buffer: bytes = b""
@@ -725,6 +737,13 @@ class ClaudeSdkBackend:
             if answer.subtype != "success":
                 raise AidError("sdk_failed", f"claude refused the model {self._spec.model!r}: {answer.response}")
             claude.model = self._spec.model
+        if claude.mode != (mode := "plan" if self._spec.plan else "default"):
+            answer = await claude.control({"subtype": "set_permission_mode", "mode": mode})
+            if answer is None:
+                return claude
+            if answer.subtype != "success":
+                raise AidError("sdk_failed", f"claude refused permission mode {mode!r}: {answer.response}")
+            claude.mode = mode
         rules = live_rules(self._spec)
         if claude.rules != rules:
             answer = await claude.control({"subtype": "apply_flag_settings", "settings": {"permissions": rules}})
@@ -737,6 +756,9 @@ class ClaudeSdkBackend:
 
     def set_model(self, model: str) -> None:
         self._spec = self._spec.model_copy(update={"model": model})
+
+    def set_plan(self, plan: bool) -> None:
+        self._spec = self._spec.model_copy(update={"plan": plan})
 
     async def rewind(self, anchor: str) -> None:
         """Go on from `anchor` (an earlier turn's `Output.anchor`) at the next turn: the running process ends, and
@@ -951,7 +973,9 @@ class ClaudeSdkBackend:
                 return None
             case "control_request":
                 if message.request is not None and message.request.subtype == "can_use_tool":
-                    if message.request.tool_name == ASK_USER_QUESTION and (
+                    if message.request.tool_name == EXIT_PLAN_MODE:
+                        await self._answer_plan(message.request_id, message.request, emit, respond, claude)
+                    elif message.request.tool_name == ASK_USER_QUESTION and (
                         questions := _questions(message.request.input)
                     ):
                         await self._ask_questions(message.request_id, message.request, questions, emit, respond)
@@ -1013,6 +1037,49 @@ class ClaudeSdkBackend:
             options=list(SDK_OPTIONS),
             mode=self._spec.tool_permissions.get(request.tool_name or "", self._spec.permission),
         )
+        decision = await self._decide(permission, emit)
+        if decision.by is PermissionDecider.CANCEL:
+            return
+        if request_id:
+            await respond(
+                request_id, {"behavior": "allow"} if decision.option_id == "allow" else _deny("Refused in aid.")
+            )
+        else:
+            log.warning("sdk_permission_without_request_id", tool=permission.tool_name)
+
+    async def _answer_plan(
+        self, request_id: str, request: _ToolPrompt, emit: Emit, respond: Respond, claude: _Claude
+    ) -> None:
+        """Claude's plan (`ExitPlanMode`) as a card a person approves, whatever the session's mode unless
+        `tool_permissions` names the tool. Approved, Claude leaves plan mode and acts in this turn (measured
+        2.1.346), so the next turn sets plan mode again; refused, it keeps planning, the person's words as
+        feedback."""
+        plan = request.input.get("plan") if isinstance(request.input, dict) else None
+        waits = self._spec.permission if self._spec.permission.waits else PermissionMode.ASK
+        permission = PermissionRequest(
+            request_id=uuid.uuid4().hex,
+            tool_call_id=request.tool_use_id,
+            tool_name=EXIT_PLAN_MODE,
+            title="Claude's plan",
+            input=request.input,
+            options=list(PLAN_OPTIONS),
+            mode=self._spec.tool_permissions.get(EXIT_PLAN_MODE, waits),
+            plan=plan if isinstance(plan, str) else None,
+        )
+        decision = await self._decide(permission, emit)
+        if decision.by is PermissionDecider.CANCEL:
+            return
+        if decision.option_id == "allow":
+            claude.mode = None
+            await respond(request_id, {"behavior": "allow"})
+            return
+        said = f" They said: {decision.text}" if decision.text else ""
+        await respond(request_id, _deny(f"The person did not approve the plan. Keep planning.{said}"))
+
+    async def _decide(self, permission: PermissionRequest, emit: Emit) -> PermissionDecision:
+        """Emit `permission` and decide it: by policy at once, or by whoever answers a waiting mode, refused after
+        `permission_timeout`. A cancelled wait comes back `by` cancel: the interrupt behind it makes Claude
+        withdraw the ask itself, so nothing is answered."""
         await emit(permission)
         mode = permission.mode or self._spec.permission
         if mode.waits:
@@ -1035,14 +1102,7 @@ class ClaudeSdkBackend:
             by=decision.by,
         )
         await emit(decision)
-        if decision.by is PermissionDecider.CANCEL:
-            return
-        if request_id:
-            await respond(
-                request_id, {"behavior": "allow"} if decision.option_id == "allow" else _deny("Refused in aid.")
-            )
-        else:
-            log.warning("sdk_permission_without_request_id", tool=permission.tool_name)
+        return decision
 
     async def _ask_questions(
         self,

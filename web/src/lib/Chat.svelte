@@ -40,6 +40,7 @@
     ended: "Claude exited",
     model: "Model changed",
     moved: "Working directory changed",
+    planning: "Plan mode",
     rewound: "Went back to an earlier turn: the dimmed turns above no longer count",
     sandboxed: "Sandbox changed",
     supervised: "Supervisor changed",

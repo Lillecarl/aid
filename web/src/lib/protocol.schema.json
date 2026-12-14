@@ -528,6 +528,10 @@
           "exclusiveMinimum": 0,
           "type": "number"
         },
+        "plan": {
+          "default": false,
+          "type": "boolean"
+        },
         "supervisor": {
           "anyOf": [
             {
@@ -1305,6 +1309,7 @@
             "ended",
             "model",
             "moved",
+            "planning",
             "rewound",
             "sandboxed",
             "supervised",
@@ -2170,6 +2175,7 @@
           "live": "#/$defs/GetLive",
           "message": "#/$defs/PersonMessage",
           "models": "#/$defs/ListModels",
+          "plan": "#/$defs/SetPlan",
           "prompt": "#/$defs/Prompt",
           "rewind": "#/$defs/Rewind",
           "sandbox": "#/$defs/SetSandbox",
@@ -2239,6 +2245,9 @@
         },
         {
           "$ref": "#/$defs/SetModel"
+        },
+        {
+          "$ref": "#/$defs/SetPlan"
         },
         {
           "$ref": "#/$defs/Rewind"
@@ -2445,6 +2454,17 @@
           },
           "type": "array"
         },
+        "plan": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "questions": {
           "anyOf": [
             {
@@ -2503,7 +2523,8 @@
         "input",
         "options",
         "mode",
-        "questions"
+        "questions",
+        "plan"
       ],
       "title": "PermissionRequest",
       "type": "object"
@@ -3408,6 +3429,17 @@
             }
           ]
         },
+        "plan": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "private": {
           "default": false,
           "type": "boolean"
@@ -3475,6 +3507,7 @@
         "permissions",
         "tools",
         "sandbox",
+        "plan",
         "permission",
         "working",
         "attention",
@@ -3676,6 +3709,33 @@
         "session"
       ],
       "title": "SetPermissions",
+      "type": "object"
+    },
+    "SetPlan": {
+      "additionalProperties": false,
+      "description": "Turn a claude-sdk session's plan mode on or off (`ClaudeSdkSpec.plan`): saved in its spec; a running worker\napplies it at its next turn, with no restart.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "plan",
+          "default": "plan",
+          "type": "string"
+        },
+        "plan": {
+          "type": "boolean"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "session",
+        "plan"
+      ],
+      "title": "SetPlan",
       "type": "object"
     },
     "SetSandbox": {

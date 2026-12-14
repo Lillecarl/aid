@@ -86,15 +86,15 @@ QUESTION_LINE: Final = json.dumps(
 
 FAKE_CLAUDE = """\
 #!/bin/sh
-# apply_flag_settings and set_model, answered whenever they come as claude 2.1.346 answers them; every other line
-# reaches the modes.
+# apply_flag_settings, set_model and set_permission_mode, answered whenever they come as claude 2.1.346 answers
+# them; every other line reaches the modes.
 if [ -z "$FAKE_FILTERED" ]; then
   fifo="$FAKE_CLAUDE_STDIN.$$.fifo"; mkfifo "$fifo"
   exec 3>&1 4<&0  # 4: sh gives a background list /dev/null as stdin unless it names one
   (
     while IFS= read -r line; do
       case "$line" in
-        *'"apply_flag_settings"'*|*'"set_model"'*)
+        *'"apply_flag_settings"'*|*'"set_model"'*|*'"set_permission_mode"'*)
           echo "$line" >> "$FAKE_CLAUDE_STDIN"
           id=$(echo "$line" | grep -o '"request_id": *"[^"]*"' | cut -d'"' -f4)
           echo '{"type":"control_response","response":{"subtype":"'"${FAKE_APPLY:-success}"'","request_id":"'$id'"}}' >&3 ;;
@@ -587,6 +587,54 @@ async def test_a_person_answers_claudes_questions(tmp_path: Path, monkeypatch: p
         "behavior": "allow",
         "updatedInput": {**QUESTIONS, "answers": {"Which colour?": "Blue", "Which pets?": "Cat, Dog, and a fish"}},
     }
+
+
+PLAN: Final = "**Plan**: touch five.txt"
+PLAN_LINE: Final = json.dumps(
+    {
+        "type": "control_request",
+        "request_id": "cr-1",
+        "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "ExitPlanMode",
+            "input": {"plan": PLAN, "planFilePath": "/home/x/.claude/plans/p.md"},
+            "tool_use_id": "tu-1",
+        },
+    }
+)
+"""ExitPlanMode as Claude Code 2.1.346 asks it in plan mode; `planFilePath` stands for fields aid does not model."""
+
+
+@pytest.mark.parametrize(
+    ("answer", "reply"),
+    [
+        (AnswerPermission(session="s", request_id="", option_id="allow"), {"behavior": "allow"}),
+        (
+            AnswerPermission(session="s", request_id="", option_id="deny", text="split step one"),
+            {
+                "behavior": "deny",
+                "message": "The person did not approve the plan. Keep planning. They said: split step one",
+            },
+        ),
+    ],
+    ids=["approve", "refuse"],
+)
+async def test_a_plan_waits_for_a_person_whatever_the_session_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: AnswerPermission, reply: JsonValue
+) -> None:
+    """#87: a plan session starts each turn in plan mode; Claude's plan is a card a person answers, even in a session
+    that allows everything."""
+    events, got = await ask_questions(
+        tmp_path, monkeypatch, answer, PLAN_LINE, spec={"permission": PermissionMode.ALLOW, "plan": True}
+    )
+    [request] = [event for event in events if isinstance(event, PermissionRequest)]
+    assert (request.tool_name, request.plan, request.mode) == ("ExitPlanMode", PLAN, "ask")
+    assert [o.name for o in request.options] == ["Approve plan", "Keep planning"]
+    assert got == reply
+    sent = [json.loads(line) for line in (tmp_path / "stdin.log").read_text().splitlines() if line.startswith("{")]
+    kinds = [line.get("request", {}).get("subtype", line["type"]) for line in sent]
+    assert kinds.index("set_permission_mode") < kinds.index("user")
+    assert [line["request"]["mode"] for line in sent if "set_permission_mode" in json.dumps(line)] == ["plan"]
 
 
 @pytest.mark.parametrize(

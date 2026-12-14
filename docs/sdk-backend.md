@@ -135,7 +135,22 @@ turn's `system init` showed the change.
   rule given in argv cannot be taken back live.
 - Default mode runs a read-only command (`echo`) with no `can_use_tool`.
 
-aid's use: deny rules stay `--disallowedTools`, so the model never sees the
+### Plan mode (aid#87)
+
+`ClaudeSdkSpec.plan` (`SetPlan`, page "Plan first", `aid plan`): aid sends
+`set_permission_mode` `plan` before each turn's user line while Claude is not
+in it. Claude writes its plan to `~/.claude/plans/` (outside the session's
+cwd) and asks `ExitPlanMode` through `can_use_tool`, input `plan` (Markdown).
+aid shows it as a plan card (`PermissionRequest.plan`, options "Approve plan"
+and "Keep planning") that waits for a person even when the session allows
+everything, unless `tool_permissions` names ExitPlanMode. Measured through
+aid's backend on Haiku: approved, Claude left plan mode and ran Bash in the
+same turn; the next turn started in plan mode again, because aid sets it
+anew after an approval. Refused with words ("use touch -c"), Claude kept
+planning, revised the plan to use them, and asked again. In between it may
+ask AskUserQuestion.
+
+aid's use of the rules: deny rules stay `--disallowedTools`, so the model never sees the
 tool, and a deny change restarts. Allow and ask rules go by
 `apply_flag_settings` before the turn's user line, whole each time, on a new
 process too, so their changes need no restart and Claude's background tasks
@@ -267,5 +282,6 @@ first `system init`.
 - Plugin UI probes (aid#89) on Haiku, two runs: $0.08.
 - Live control probes (aid#85) on Haiku, three runs: about $0.15.
 - Rewind probes (aid#86) on Haiku: about $0.15 raw, $0.06 through aid's backend.
+- Plan mode (aid#87) through aid's backend on Haiku, two runs: about $0.30.
 - Attachment probes (aid#84) on Haiku: a raw run of two turns, $0.05; aid's backend, two turns, about $0.05.
   Spike discipline: Haiku, microscopic prompts, batch questions per run.

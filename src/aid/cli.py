@@ -403,6 +403,10 @@ def _parser() -> argparse.ArgumentParser:
     set_model.add_argument("name")
     set_model.add_argument("model", help="claude-sdk: Claude Code's name for it; native: provider/model")
 
+    plan = sub.add_parser("plan", help="turn a claude-sdk session's plan mode on or off: Claude plans before it acts")
+    plan.add_argument("name")
+    plan.add_argument("state", choices=["on", "off"])
+
     rewind = sub.add_parser(
         "rewind", help="take a claude-sdk session back to the end of an earlier turn; the history keeps the rest"
     )
@@ -905,6 +909,8 @@ async def _client_command(args: argparse.Namespace) -> None:
                 await client.session(args.name).set_model(args.model)
             case "rewind":
                 await client.session(args.name).rewind(args.turn)
+            case "plan":
+                await client.session(args.name).set_plan(args.state == "on")
             case "tag":
                 session = client.session(args.name)
                 if args.tags:

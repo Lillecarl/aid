@@ -3,6 +3,7 @@
   import type { PermissionDecision, PermissionRequest, Question, QuestionAnswer } from "./api";
   import Code from "./Code.svelte";
   import InputView from "./InputView.svelte";
+  import Markdown from "./Markdown.svelte";
   import { command, hasInput } from "./tools";
 
   interface Props {
@@ -91,7 +92,7 @@
 
 <details class="permission" data-testid="permission-box" class:open={decision === null} open={decision === null}>
   <summary class="head">
-    <span class="label">{questions !== null ? "Question" : "Permission"}</span>
+    <span class="label">{questions !== null ? "Question" : request.plan ? "Plan" : "Permission"}</span>
     {#if request.tool_name}<span class="tool">{request.tool_name}</span>{/if}
     <span class="title">{request.title ?? request.tool_call_id}</span>
     {#if decision !== null}<span class="decided">{chosen}{decision.plugin ? ` by plugin ${decision.plugin}` : decision.supervisor ? ` by supervisor ${decision.supervisor}` : BY[decision.by]}</span>{/if}
@@ -155,6 +156,8 @@
         {/each}
       </dl>
     {/if}
+  {:else if request.plan}
+    <div class="plan" data-testid="plan"><Markdown text={request.plan} /></div>
   {:else if shell !== null}
     <pre>$ <Code text={shell} language="bash" /></pre>
   {:else if hasInput(request.input)}
@@ -330,6 +333,11 @@
     border: 1px solid var(--line);
     border-radius: 0.3rem;
     padding: 0.2rem 0.5rem;
+  }
+  .plan {
+    border-left: 2px solid var(--accent);
+    padding-left: 0.6rem;
+    margin: 0.4rem 0;
   }
   .answers {
     margin: 0;

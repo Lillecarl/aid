@@ -67,6 +67,31 @@ async def test_a_claude_sdk_session_takes_its_new_model_live(daemon: Paths, tmp_
     assert saved.model == "haiku"
 
 
+async def test_plan_mode_is_a_claude_sdk_setting(daemon: Paths, tmp_path: Path) -> None:
+    """#87: saved in the spec, shown in the status, marked in the history; only Claude Code plans."""
+    spec = ClaudeSdkSpec(cwd=str(tmp_path), model="opus", command=["claude"])
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            session = await client.create("sdk", spec)
+            await session.set_plan(True)
+            on = (await session.status()).plan
+            await session.set_plan(False)
+            entries = [e.item for e in (await session.history(limit=1000)).entries]
+            native = await client.create("native", py_spec(tmp_path, "agents:echo"))
+            with pytest.raises(AidError) as refused:
+                await native.set_plan(True)
+            native_status = await native.status()
+    assert on is True
+    saved = ClaudeSdkSpec.model_validate(json.loads((daemon.session_dir("sdk") / "spec.json").read_text()))
+    assert saved.plan is False
+    assert [(e.event, e.detail) for e in entries if isinstance(e, Lifecycle)] == [
+        ("planning", "on"),
+        ("planning", "off"),
+    ]
+    assert refused.value.code == "unsupported"
+    assert native_status.plan is None
+
+
 async def test_an_acp_session_keeps_its_agents_model(daemon: Paths, tmp_path: Path) -> None:
     with anyio.fail_after(TIMEOUT):
         async with aid.connect(daemon) as client:

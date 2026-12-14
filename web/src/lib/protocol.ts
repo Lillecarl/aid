@@ -130,6 +130,7 @@ export type PageRequest =
   | AnswerPermission
   | SetPermissions
   | SetModel
+  | SetPlan
   | Rewind
   | SetSandbox
   | SetSupervisor
@@ -406,6 +407,7 @@ export interface ClaudeSdkSpec {
   parent?: string | null;
   permission?: PermissionMode3;
   permission_timeout?: number;
+  plan?: boolean;
   supervisor?: string | null;
   supervisor_classifier?: string | null;
   supervisor_nudge_budget?: number;
@@ -649,6 +651,7 @@ export interface PermissionRequest {
   kind: string | null;
   mode: PermissionMode1 | null;
   options: PermissionChoice[];
+  plan: string | null;
   questions: Question[] | null;
   request_id: string;
   title: string | null;
@@ -919,7 +922,17 @@ export interface Started {
  */
 export interface Lifecycle {
   detail: string | null;
-  event: "compacted" | "cleared" | "ended" | "model" | "moved" | "rewound" | "sandboxed" | "supervised" | "woke";
+  event:
+    | "compacted"
+    | "cleared"
+    | "ended"
+    | "model"
+    | "moved"
+    | "planning"
+    | "rewound"
+    | "sandboxed"
+    | "supervised"
+    | "woke";
   summary: string | null;
   type: "lifecycle";
 }
@@ -1143,6 +1156,19 @@ export interface SetModel {
   session: string;
 }
 /**
+ * Turn a claude-sdk session's plan mode on or off (`ClaudeSdkSpec.plan`): saved in its spec; a running worker
+ * applies it at its next turn, with no restart.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "SetPlan".
+ */
+export interface SetPlan {
+  id?: string;
+  op: "plan";
+  plan: boolean;
+  session: string;
+}
+/**
  * Take a session back to the end of an earlier turn: the agent goes on from there, as if the turns after it never
  * ran. aid's history keeps them, and a `Lifecycle(rewound)` entry, detail that turn, marks the point. Needs the
  * turn's `Output.anchor` (claude-sdk); refused while a turn runs.
@@ -1322,6 +1348,7 @@ export interface SessionStatus {
   permission: PermissionMode1 | null;
   permissions: PermissionRequest[];
   pid: number | null;
+  plan: boolean | null;
   private: boolean;
   queued: QueuedMessage[];
   running: boolean;

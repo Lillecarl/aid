@@ -430,6 +430,15 @@ class SetModel(_Request):
     model: Annotated[str, Field(pattern=r"^\S+$")]
 
 
+class SetPlan(_Request):
+    """Turn a claude-sdk session's plan mode on or off (`ClaudeSdkSpec.plan`): saved in its spec; a running worker
+    applies it at its next turn, with no restart."""
+
+    op: Literal["plan"] = "plan"
+    session: str
+    plan: bool
+
+
 class Rewind(_Request):
     """Take a session back to the end of an earlier turn: the agent goes on from there, as if the turns after it never
     ran. aid's history keeps them, and a `Lifecycle(rewound)` entry, detail that turn, marks the point. Needs the
@@ -646,6 +655,7 @@ type Request = Annotated[
     | AnswerPermission
     | SetPermissions
     | SetModel
+    | SetPlan
     | Rewind
     | AddPlugin
     | ListPlugins
@@ -853,6 +863,9 @@ class PermissionRequest(_Message):
     """The tool's mode when the agent asked: who answers first. None where aid does not know it (Claude's own
     asking, for a tool `tool_permissions` names no mode for)."""
     questions: list[Question] | None = None
+    plan: str | None = None
+    """A plan the agent asks to carry out (Claude's `ExitPlanMode`), as Markdown: allowing it approves the plan,
+    refusing keeps the agent planning, with the answer's `text` as feedback."""
 
 
 def answers_problem(request: PermissionRequest, answers: dict[str, QuestionAnswer]) -> str | None:
@@ -947,10 +960,13 @@ class Lifecycle(_Message):
     entry)."""
 
     type: Literal["lifecycle"] = "lifecycle"
-    event: Literal["compacted", "cleared", "ended", "model", "moved", "rewound", "sandboxed", "supervised", "woke"]
+    event: Literal[
+        "compacted", "cleared", "ended", "model", "moved", "planning", "rewound", "sandboxed", "supervised", "woke"
+    ]
     detail: str | None = None
     """Why: `manual` or `auto` for a compaction; Claude's exit reason for an end; the new working directory for a
-    move (`ChangeDirectory`); the new sandbox, or `off`, for `SetSandbox`; the new model for `SetModel`; the turn
+    move (`ChangeDirectory`); the new sandbox, or `off`, for `SetSandbox`; the new model for `SetModel`; `on` or
+    `off` for `SetPlan`; the turn
     gone back to for `Rewind` (the turns after it, up to here, no longer count); the new supervisor, or `off`, for
     `SetSupervisor`; what the engine said woke it, if anything, for `woke`."""
     summary: str | None = None
@@ -1158,6 +1174,8 @@ class SessionStatus(_Message):
     gives them now."""
     sandbox: Sandbox | None = None
     """A native session's sandbox (`NativeSpec.sandbox`)."""
+    plan: bool | None = None
+    """A claude-sdk session's plan mode (`ClaudeSdkSpec.plan`); None for other kinds."""
     permission: PermissionMode | None = None
     """The spec's mode for tools without their own: native tools that ask for themselves, other kinds' requests."""
     working: bool = False

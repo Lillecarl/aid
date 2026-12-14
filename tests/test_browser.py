@@ -40,7 +40,7 @@ from tests.browser_harness import (
 from tests.conftest import py_spec
 from tests.test_agents import AGENT_DIR
 from tests.test_attachments import pdf, png
-from tests.test_claude_sdk import FAKE_CLAUDE, QUESTION_LINE
+from tests.test_claude_sdk import FAKE_CLAUDE, PLAN_LINE, QUESTION_LINE
 from tests.test_sandbox import needs_bwrap
 from tests.web_harness import ALLOWED, ASSETS, TIMEOUT, needs_dex
 
@@ -444,6 +444,36 @@ async def test_claudes_questions_answer_from_a_form(page: Page, session_daemon: 
     assert "Cat, Dog, and a fish" in (await box.text_content() or "")
     stdin = (tmp_path / "stdin.log").read_text()
     assert '"Which colour?": "Blue", "Which pets?": "Cat, Dog, and a fish"' in stdin
+
+
+async def test_claudes_plan_shows_as_a_card_to_approve(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
+    """#87: "Plan first" in the Permissions tab; Claude's plan renders as Markdown, and "Approve plan" lets it act."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    env = {
+        "FAKE_CLAUDE_ARGV": str(tmp_path / "argv.log"),
+        "FAKE_CLAUDE_STDIN": str(tmp_path / "stdin.log"),
+        "FAKE_CLAUDE_MODE": "ask",
+        "FAKE_ASK_LINE": PLAN_LINE,
+    }
+    spec = ClaudeSdkSpec(cwd=str(tmp_path), model="haiku", command=[str(fake)], env=env, aid_tools=False)
+    async with aid.connect(session_daemon) as client:
+        await client.create("planner", spec)
+    await open_session(page, "planner")
+    await page.get_by_role("tab", name="Permissions").click()
+    await page.get_by_test_id("plan-mode").check()
+    async with aid.connect(session_daemon) as client:
+        with anyio.fail_after(TIMEOUT):
+            while not (await client.session("planner").status()).plan:  # noqa: ASYNC110 -- the page saves it
+                await anyio.sleep(0.05)
+    await page.get_by_role("tab", name="Chat").click()
+    await send_chat(page, "touch five.txt")
+    plan = page.get_by_test_id("plan")
+    await plan.locator("strong", has_text="Plan").wait_for(timeout=TIMEOUT * 1000)
+    await page.get_by_role("button", name="Approve plan").click()
+    await wait_for_idle(page)
+    assert '"behavior": "allow"' in (tmp_path / "stdin.log").read_text()
 
 
 async def test_a_rewind_dims_the_turns_it_leaves_behind(page: Page, session_daemon: Paths, tmp_path: Path) -> None:

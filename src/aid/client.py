@@ -85,6 +85,7 @@ from aid.protocol import (
     SetHidden,
     SetModel,
     SetPermissions,
+    SetPlan,
     SetSandbox,
     SetSupervisor,
     SetTags,
@@ -651,6 +652,10 @@ class Session:
         """Change the session's model (`SetModel`): claude-sdk takes it live at its next turn; a running native
         worker restarts on it, when its turn ends if one runs."""
         await self._client.call(SetModel(session=self.name, model=model))
+
+    async def set_plan(self, plan: bool) -> None:
+        """Turn a claude-sdk session's plan mode on or off (`SetPlan`), from its next turn on."""
+        await self._client.call(SetPlan(session=self.name, plan=plan))
 
     async def rewind(self, turn: str) -> None:
         """Go back to the end of `turn` (`Rewind`): the agent goes on from there; the history keeps the turns

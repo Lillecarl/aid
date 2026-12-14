@@ -74,6 +74,15 @@ class ModelBackend(Backend, Protocol):
 
 
 @runtime_checkable
+class PlanBackend(Backend, Protocol):
+    """A backend whose engine plans before it acts on request (`SetPlan`)."""
+
+    def set_plan(self, plan: bool) -> None:
+        """Start each turn from the next on in plan mode, or not."""
+        ...
+
+
+@runtime_checkable
 class RewindBackend(Backend, Protocol):
     """A backend whose engine goes back to the end of an earlier turn (`Rewind`)."""
 

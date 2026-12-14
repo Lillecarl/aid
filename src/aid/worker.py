@@ -25,6 +25,7 @@ from aid.backends.base import (
     CompactionBackend,
     ModelBackend,
     PermissionBackend,
+    PlanBackend,
     RewindBackend,
     SteerBackend,
     ToolPolicyBackend,
@@ -48,6 +49,7 @@ from aid.protocol import (
     Rewind,
     SetModel,
     SetPermissions,
+    SetPlan,
     StartFailed,
     Steer,
     StopSession,
@@ -251,6 +253,11 @@ class _Worker:
                     # The daemon sends it only to a backend whose Hello said it changes models live.
                     if isinstance(self._backend, ModelBackend):
                         self._backend.set_model(request.model)
+                    await self.send(Done(id=request.id))
+                case SetPlan():
+                    # Saved in the spec first: a backend without plans never sees one (the daemon refuses it).
+                    if isinstance(self._backend, PlanBackend):
+                        self._backend.set_plan(request.plan)
                     await self.send(Done(id=request.id))
                 case Rewind(anchor=str(anchor)) if isinstance(self._backend, RewindBackend):
                     try:

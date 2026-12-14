@@ -93,6 +93,7 @@ from aid.protocol import (
     SetHidden,
     SetModel,
     SetPermissions,
+    SetPlan,
     SetSandbox,
     SetSupervisor,
     SetTags,
@@ -337,6 +338,7 @@ class _Session:
             permissions=list(self.permissions.values()),
             tools=self.tool_modes(),
             sandbox=self.spec.sandbox if isinstance(self.spec, NativeSpec) else None,
+            plan=self.spec.plan if isinstance(self.spec, ClaudeSdkSpec) else None,
             permission=self.spec.permission,
             working=self.turn is not None,
             attention=self.attention,
@@ -970,6 +972,14 @@ class Daemon:
             case Rewind():
                 await self._rewind(self._session(request.session), request)
                 return Done(id=request.id)
+            case SetPlan():
+                session = self._session(request.session)
+                await self._set_plan(session, request.plan)
+                if not session.running:
+                    return Done(id=request.id)
+                self._routes[request.id] = _Route(client, session.name)
+                await self._send_worker(session, request)
+                return None
             case SetSupervisor():
                 await self._set_supervisor(self._session(request.session), request.supervisor)
                 return Done(id=request.id)
@@ -1530,6 +1540,17 @@ class Daemon:
         if session.running and not session.sets_model:
             session.restart_pending = True
             await self._settle_restart(session)
+
+    async def _set_plan(self, session: _Session, plan: bool) -> None:
+        if not isinstance(session.spec, ClaudeSdkSpec):
+            raise AidError("unsupported", f"{session.name!r} is not a claude-sdk session: only Claude Code plans")
+        async with session.spec_lock:
+            spec = session.spec.model_copy(update={"plan": plan})
+            await (anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE).write_bytes(
+                AgentSpecAdapter.dump_json(spec)
+            )
+            session.spec = spec
+        await session.history.append(Lifecycle(event="planning", detail="on" if plan else "off"), uuid.uuid4().hex)
 
     async def _rewind(self, session: _Session, request: Rewind) -> None:
         """Have the worker go back to the end of `request.turn`, then mark it in the history, which keeps the turns
