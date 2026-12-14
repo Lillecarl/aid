@@ -139,3 +139,6 @@ class Output(Event):
     type: Literal["output"] = "output"
     output: JsonValue
     stop_reason: str
+    anchor: str | None = None
+    """The engine's name for the point right after this turn, where a rewind resumes (claude-sdk: the uuid of the
+    turn's last assistant message). None: the engine cannot go back there."""

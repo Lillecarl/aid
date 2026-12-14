@@ -72,6 +72,7 @@ from aid.protocol import (
     Notify,
     Observed,
     OpenWork,
+    Output,
     PermissionDecision,
     PermissionEvent,
     PermissionRequest,
@@ -81,6 +82,7 @@ from aid.protocol import (
     ReleaseModelSlot,
     RemovePlugin,
     RequestDirectory,
+    Rewind,
     SendMessage,
     ServeCalls,
     SessionInfo,
@@ -965,6 +967,9 @@ class Daemon:
                 self._routes[request.id] = _Route(client, session.name)
                 await self._send_worker(session, request)
                 return None
+            case Rewind():
+                await self._rewind(self._session(request.session), request)
+                return Done(id=request.id)
             case SetSupervisor():
                 await self._set_supervisor(self._session(request.session), request.supervisor)
                 return Done(id=request.id)
@@ -1525,6 +1530,37 @@ class Daemon:
         if session.running and not session.sets_model:
             session.restart_pending = True
             await self._settle_restart(session)
+
+    async def _rewind(self, session: _Session, request: Rewind) -> None:
+        """Have the worker go back to the end of `request.turn`, then mark it in the history, which keeps the turns
+        after it."""
+        if session.busy:
+            raise AidError("busy", f"{session.name!r} is in a turn; rewind when it ends")
+        outputs = [
+            entry.item
+            for entry in await session.history.entries()
+            if entry.turn == request.turn and isinstance(entry.item, Output)
+        ]
+        if not outputs:
+            raise AidError("not_found", f"{session.name!r} has no turn {request.turn!r} that ended")
+        if (anchor := outputs[-1].anchor) is None:
+            raise AidError("unsupported", f"turn {request.turn!r} of {session.name!r} cannot be gone back to")
+        await self._ensure_running(session)
+        sent = request.model_copy(update={"anchor": anchor})
+        waiter = _Waiter(session.name)
+        self._waiting[sent.id] = waiter
+        try:
+            await self._send_worker(session, sent)
+            await waiter.answered.wait()
+        finally:
+            self._waiting.pop(sent.id, None)
+        match waiter.reply:
+            case Failure(code=code, message=message):
+                raise AidError(code, message)
+            case None:
+                raise AidError("worker_exited", f"{session.name!r} exited before it went back")
+            case Done():
+                await session.history.append(Lifecycle(event="rewound", detail=request.turn), uuid.uuid4().hex)
 
     async def _set_supervisor(self, session: _Session, supervisor: str | None) -> None:
         async with session.spec_lock:

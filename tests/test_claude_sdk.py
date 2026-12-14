@@ -11,6 +11,7 @@ from pydantic import JsonValue, ValidationError
 
 from aid.backends import claude_sdk
 from aid.backends.claude_sdk import (
+    RESUME_AT_FILE,
     SESSION_ID_FILE,
     USAGE_FILE,
     ClaudeSdkBackend,
@@ -115,7 +116,7 @@ if [ "$FAKE_CLAUDE_MODE" = persist ]; then
     case "$line" in *'"type": "user"'*)
       n=$((n+1))
       echo '{"type":"system","subtype":"init","session_id":"sess-123","tools":["Bash","Read","mcp__aid__send_message"]}'
-      echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"turn '$n'"}]}}'
+      echo '{"type":"assistant","uuid":"a-'$n'","message":{"role":"assistant","content":[{"type":"text","text":"turn '$n'"}]}}'
       echo '{"type":"result","subtype":"success","result":"turn '$n'"}' ;;
     esac
   done
@@ -758,6 +759,33 @@ async def test_a_new_model_applies_without_a_restart(tmp_path: Path, monkeypatch
     kinds = [line.get("request", {}).get("subtype", line["type"]) for line in lines]
     assert [k for k in kinds if k != "remote_control"] == ["user", "set_model", "user", "user"]
     assert [line["request"]["model"] for line in lines if "set_model" in json.dumps(line)] == ["haiku"]
+
+
+async def test_a_rewind_resumes_at_the_turns_last_assistant_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#86: each turn's Output names its last assistant message; a rewind ends the process, and the next one resumes
+    the same session there, once: after its `system init`, a new process resumes at the session's end."""
+    fake, argv_log, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    emit = nothing_emitted()
+    async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+        first = await backend.prompt("one", emit)
+        await backend.prompt("two", emit)
+        assert first.anchor == "a-1"
+        await backend.rewind("a-1")
+        assert (await (state / RESUME_AT_FILE).read_text()) == "a-1"
+        await backend.prompt("again", emit)
+        assert not await (state / RESUME_AT_FILE).exists()
+        backend.set_permissions(None, {"WebFetch": PermissionMode.DENY})  # a new process
+        await backend.prompt("later", emit)
+    runs = argv_log.read_text().splitlines()
+    assert len(runs) == 3
+    assert "--resume" not in runs[0]
+    assert f"--resume {FAKE_ID} --resume-session-at a-1" in runs[1]
+    assert f"--resume {FAKE_ID}" in runs[2] and "--resume-session-at" not in runs[2]
 
 
 async def test_refused_rules_fail_the_turn_before_it_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

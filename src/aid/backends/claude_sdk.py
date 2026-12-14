@@ -72,6 +72,10 @@ log = structlog.get_logger(__name__)
 SESSION_ID_FILE = "claude-session-id"
 """The `system init` session id, stable across processes: `--resume` continues it."""
 
+RESUME_AT_FILE: Final = "claude-resume-at"
+"""A rewind's target (`Output.anchor`) until a process resumed there reports `system init`: the next process
+starts with `--resume-session-at` it, a worker restart included."""
+
 USAGE_FILE: Final = "claude-usage.json"
 """The agent session's totals at its latest `result` (`_Totals`): the next turn's spend is what they grow by."""
 
@@ -300,6 +304,8 @@ class _SdkLine(TranscriptEntry):
     result: JsonValue = None
     command_uuid: str = ""
     """A `command_lifecycle` line's user message, by the uuid aid gave it."""
+    uuid: str = ""
+    """An `assistant` line's message id in Claude's transcript: `--resume-session-at` takes it."""
     state: str = ""
     summary: str = ""
     """A `task_notification`'s line about the task that ended."""
@@ -326,7 +332,9 @@ def user_content(text: str, attachments: Sequence[bytes]) -> JsonValue:
     return blocks
 
 
-def sdk_argv(spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None = None) -> list[str]:
+def sdk_argv(
+    spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None = None, resume_at: str | None = None
+) -> list[str]:
     """`claude -p` over stream-json NDJSON, resumed when a session id is persisted. With aid's tools, aid's MCP
     server comes in `mcp_config` and its tools need no permission. Its permission prompts come to aid as
     `can_use_tool` only through `--permission-prompt-tool stdio`: without it Claude refuses them itself
@@ -353,6 +361,9 @@ def sdk_argv(spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None 
     ]
     if resume is not None:
         argv += ["--resume", resume]
+        # The same session goes on from that message; its transcript keeps the later turns on a branch, and a plain
+        # `--resume` after follows the new one (measured 2.1.346).
+        argv += ["--resume-session-at", resume_at] if resume_at else []
     elif spec.fork_from is not None:
         argv += ["--resume", spec.fork_from, "--fork-session"]
     return argv
@@ -496,6 +507,8 @@ class _Sink:
     last: _SdkLine | None = None
     """The turn's latest `result` that carried totals."""
     requests: int | None = None
+    anchor: str | None = None
+    """The turn's latest main-thread assistant message: where a rewind to this turn's end resumes."""
     eof: bool = False
     error: Exception | None = None
 
@@ -543,6 +556,7 @@ class ClaudeSdkBackend:
         self._totals: _Totals | None = None
         """The agent session's totals at its latest `result` (`USAGE_FILE`); None: not known."""
         self._usage_file = state_dir / USAGE_FILE
+        self._resume_at_file = state_dir / RESUME_AT_FILE
         self._attachments = AttachmentStore(Path(state_dir))
         """A prompt's attachments, kept where aid web serves them from; Claude keeps its own copy in its transcript."""
 
@@ -612,7 +626,11 @@ class ClaudeSdkBackend:
         if sink is not None and sink.last is not None:
             spend = None if sink.before is None else spent(sink.before, sink.last.model_usage)
             await emit(turn_usage(spend, sink.requests, sink.last, self._model))
-        return Output(output="".join(sink.chunks) if sink else "", stop_reason=stop_reason or "cancelled")
+        return Output(
+            output="".join(sink.chunks) if sink else "",
+            stop_reason=stop_reason or "cancelled",
+            anchor=sink.anchor if sink else None,
+        )
 
     async def cancel(self) -> None:
         """Interrupt the running turn: Claude withdraws its pending asks (`control_cancel_request`) and ends the turn
@@ -720,6 +738,14 @@ class ClaudeSdkBackend:
     def set_model(self, model: str) -> None:
         self._spec = self._spec.model_copy(update={"model": model})
 
+    async def rewind(self, anchor: str) -> None:
+        """Go on from `anchor` (an earlier turn's `Output.anchor`) at the next turn: the running process ends, and
+        the next resumes the session there. No turn may run."""
+        if self._turn is not None:
+            raise AidError("busy", "a turn runs; rewind when it ends")
+        await self._resume_at_file.write_text(anchor)
+        await self._stop(kill=False)
+
     async def _process(self) -> _Claude:
         # `--model` aside: `set_model` changes it on the running process.
         flags = sdk_argv(self._spec.model_copy(update={"model": ""}), resume=None, mcp_config=self._mcp_config)
@@ -739,7 +765,10 @@ class ClaudeSdkBackend:
                 self._totals = _Totals.model_validate_json(await self._usage_file.read_text())
             except ValidationError:
                 log.warning("sdk_usage_file_unreadable", exc_info=True)
-        argv = sdk_argv(self._spec, resume=self._started.agent_session, mcp_config=self._mcp_config)
+        resume_at = (await self._resume_at_file.read_text()).strip() if await self._resume_at_file.exists() else None
+        argv = sdk_argv(
+            self._spec, resume=self._started.agent_session, mcp_config=self._mcp_config, resume_at=resume_at
+        )
         env = agent_environment(self._spec.env, inherit=self._spec.inherit_env)
         stderr = await anyio.open_file(self._stderr_file, "wb")
         try:
@@ -878,6 +907,8 @@ class ClaudeSdkBackend:
                 if message.session_id:
                     await self._id_file.write_text(message.session_id)
                     self._started = self._started.model_copy(update={"agent_session": message.session_id})
+                # Resumed there: from now on the session's own end is the place to go on from.
+                await self._resume_at_file.unlink(missing_ok=True)
                 if message.model:
                     self._model = message.model
                 if "tools" in message.model_fields_set:
@@ -905,6 +936,7 @@ class ClaudeSdkBackend:
                 # One line per finished content block, after that block's stream events: its text is the turn's
                 # output, and reaches the stream here only if no deltas carried it (an older Claude Code). A tool
                 # call goes out as the transcript path turns it.
+                sink.anchor = message.uuid or sink.anchor
                 for item in items_from_entry(message):
                     if isinstance(item, ToolCall):
                         await emit(item)

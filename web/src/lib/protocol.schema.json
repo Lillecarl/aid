@@ -1305,6 +1305,7 @@
             "ended",
             "model",
             "moved",
+            "rewound",
             "sandboxed",
             "supervised",
             "woke"
@@ -2097,6 +2098,17 @@
       "additionalProperties": false,
       "description": "Final event of a prompt. `output` is text for ACP and the agent's typed output for native.",
       "properties": {
+        "anchor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "output": {
           "$ref": "#/$defs/JsonValue"
         },
@@ -2112,7 +2124,8 @@
       "required": [
         "type",
         "output",
-        "stop_reason"
+        "stop_reason",
+        "anchor"
       ],
       "title": "Output",
       "type": "object"
@@ -2158,6 +2171,7 @@
           "message": "#/$defs/PersonMessage",
           "models": "#/$defs/ListModels",
           "prompt": "#/$defs/Prompt",
+          "rewind": "#/$defs/Rewind",
           "sandbox": "#/$defs/SetSandbox",
           "set_model": "#/$defs/SetModel",
           "set_permissions": "#/$defs/SetPermissions",
@@ -2225,6 +2239,9 @@
         },
         {
           "$ref": "#/$defs/SetModel"
+        },
+        {
+          "$ref": "#/$defs/Rewind"
         },
         {
           "$ref": "#/$defs/SetSandbox"
@@ -3030,6 +3047,44 @@
         "connect_url"
       ],
       "title": "RemoteControl",
+      "type": "object"
+    },
+    "Rewind": {
+      "additionalProperties": false,
+      "description": "Take a session back to the end of an earlier turn: the agent goes on from there, as if the turns after it never\nran. aid's history keeps them, and a `Lifecycle(rewound)` entry, detail that turn, marks the point. Needs the\nturn's `Output.anchor` (claude-sdk); refused while a turn runs.",
+      "properties": {
+        "anchor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "rewind",
+          "default": "rewind",
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "turn": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "session",
+        "turn"
+      ],
+      "title": "Rewind",
       "type": "object"
     },
     "Sandbox": {

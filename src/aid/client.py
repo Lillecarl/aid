@@ -74,6 +74,7 @@ from aid.protocol import (
     ReceiveMessages,
     RemovePlugin,
     Reply,
+    Rewind,
     SendMessage,
     ServeCalls,
     SessionInfo,
@@ -650,6 +651,11 @@ class Session:
         """Change the session's model (`SetModel`): claude-sdk takes it live at its next turn; a running native
         worker restarts on it, when its turn ends if one runs."""
         await self._client.call(SetModel(session=self.name, model=model))
+
+    async def rewind(self, turn: str) -> None:
+        """Go back to the end of `turn` (`Rewind`): the agent goes on from there; the history keeps the turns
+        after it, marked."""
+        await self._client.call(Rewind(session=self.name, turn=turn))
 
     async def set_supervisor(self, supervisor: str | None) -> None:
         """Change the session supervising this one (`SetSupervisor`); None ends supervision."""

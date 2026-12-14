@@ -403,6 +403,12 @@ def _parser() -> argparse.ArgumentParser:
     set_model.add_argument("name")
     set_model.add_argument("model", help="claude-sdk: Claude Code's name for it; native: provider/model")
 
+    rewind = sub.add_parser(
+        "rewind", help="take a claude-sdk session back to the end of an earlier turn; the history keeps the rest"
+    )
+    rewind.add_argument("name")
+    rewind.add_argument("turn", help="the turn id, as `aid history --json` shows it")
+
     tag = sub.add_parser("tag", help="show a session's tags, or set and remove some")
     tag.add_argument("name")
     tag.add_argument("tags", nargs="*", metavar="KEY=VALUE", help="KEY= removes the tag; tags not named stay")
@@ -897,6 +903,8 @@ async def _client_command(args: argparse.Namespace) -> None:
                 await client.session(args.name).set_sandbox(chosen)
             case "model":
                 await client.session(args.name).set_model(args.model)
+            case "rewind":
+                await client.session(args.name).rewind(args.turn)
             case "tag":
                 session = client.session(args.name)
                 if args.tags:

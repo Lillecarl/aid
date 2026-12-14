@@ -95,6 +95,7 @@ NEEDS: Final[dict[str, Grant]] = {
     "set_permissions": Grant.PERMISSIONS,
     "sandbox": Grant.MANAGE,
     "set_model": Grant.MANAGE,
+    "rewind": Grant.MANAGE,
     "supervisor": Grant.MANAGE,
     "tags": Grant.MANAGE,
     "note": Grant.MANAGE,

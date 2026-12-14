@@ -74,6 +74,15 @@ class ModelBackend(Backend, Protocol):
 
 
 @runtime_checkable
+class RewindBackend(Backend, Protocol):
+    """A backend whose engine goes back to the end of an earlier turn (`Rewind`)."""
+
+    async def rewind(self, anchor: str) -> None:
+        """Go on from `anchor`, that turn's `Output.anchor`, at the next turn."""
+        ...
+
+
+@runtime_checkable
 class WakingBackend(Backend, Protocol):
     """A backend whose engine starts turns by itself, such as Claude Code when a background task ends."""
 

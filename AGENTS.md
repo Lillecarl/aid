@@ -700,7 +700,13 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   (question text → `QuestionAnswer` picks + words; `answers_problem` checks it in daemon and worker; page form,
   `aid answer --answer N=VALUE`, supervisor `answers`) → allow + `updatedInput.answers`; else a deny saying why
   (`docs/sdk-backend.md`). Usage (#83): a turn's spend = growth of `result.modelUsage` session totals (subagents
-  in; `--resume` keeps them), baseline `claude-usage.json`; no baseline → tokens/cost None. Its tools come from each
+  in; `--resume` keeps them), baseline `claude-usage.json`; no baseline → tokens/cost None. Rewind (#86, op `rewind`;
+  control, page "Rewind here" on a turn end, `aid rewind`, plugin `manage`; never agents; refused while busy): the
+  daemon takes the turn's `Output.anchor` (claude-sdk: its last main-thread assistant uuid; other engines None →
+  `unsupported`), the worker's `RewindBackend.rewind` writes `claude-resume-at` and ends the process, the next
+  resumes the same Claude session with `--resume-session-at` (removed at its first `system init`); then the daemon
+  appends `Lifecycle(rewound, detail=turn)`. History only grows: the page dims the rows between that turn and the
+  mark. Its tools come from each
   prompt's `system init`; the worker sends `ToolsReported` before the prompt's reply when
   they change. ACP lists no tools: the daemon learns each name from a `PermissionRequest`
   (`_learn_tool`, `tool_group` in spec.py, no `acp` import in the daemon) and `AcpSpec.mode_for` answers it,

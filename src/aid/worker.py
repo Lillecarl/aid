@@ -25,6 +25,7 @@ from aid.backends.base import (
     CompactionBackend,
     ModelBackend,
     PermissionBackend,
+    RewindBackend,
     SteerBackend,
     ToolPolicyBackend,
     WakingBackend,
@@ -44,6 +45,7 @@ from aid.protocol import (
     Notify,
     Observed,
     Prompt,
+    Rewind,
     SetModel,
     SetPermissions,
     StartFailed,
@@ -250,6 +252,15 @@ class _Worker:
                     if isinstance(self._backend, ModelBackend):
                         self._backend.set_model(request.model)
                     await self.send(Done(id=request.id))
+                case Rewind(anchor=str(anchor)) if isinstance(self._backend, RewindBackend):
+                    try:
+                        await self._backend.rewind(anchor)
+                    except AidError as error:
+                        await self.send(Failure(id=request.id, code=error.code, message=error.message))
+                    else:
+                        await self.send(Done(id=request.id))
+                case Rewind():
+                    await self.send(Failure(id=request.id, code="unsupported", message="this engine cannot rewind"))
                 case StopSession():
                     await self._backend.cancel()
                     await self.send(Done(id=request.id))

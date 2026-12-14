@@ -235,11 +235,37 @@ The protocol is internal to Anthropic's apps; aid would attach posing as
   aid reports the turn `cancelled`. A turn with no `result` within
   `INTERRUPT_GRACE` is killed; the next turn resumes in a new process.
 
+### Rewind (aid#86, 2.1.346, Haiku)
+
+Hidden flags: `--resume-session-at <message id>` (needs `--resume`),
+`--resume-drops-turn` (needs `--resume-session-at`), `--rewind-files
+<user-message id>`.
+
+- Every `assistant` line carries `uuid`, its message id in the transcript;
+  a turn writes several (one per content block).
+- `--resume S --resume-session-at <turn 1's last assistant uuid>`: the model
+  knows turn 1 only. Without `--fork-session` the session id stays S; the
+  transcript keeps the later turns and the new ones on another branch, and a
+  plain `--resume S` after follows the newest branch. With `--fork-session`
+  the same, under a new id.
+- At a user message's uuid, that message stays in (the model saw it, and no
+  answer): aid resumes only at an assistant uuid.
+- `--resume-drops-turn` with a user uuid and `--fork-session` gave a `result`
+  with no text; aid does not use it.
+- `modelUsage` keeps growing across a rewind: no turn's cost came out
+  unknown.
+
+aid: each claude-sdk `Output` carries `anchor`, the turn's last main-thread
+assistant uuid. `Rewind` writes it to `claude-resume-at` and ends the process;
+the next starts with `--resume-session-at` it and removes the file at its
+first `system init`.
+
 ## Spend log
 
 - `say hi` on Opus 5.5: $0.18. `run echo hi` + RC enable on Haiku: $0.006.
 - aid#83 usage probes on Haiku, five runs: about $0.15.
 - Plugin UI probes (aid#89) on Haiku, two runs: $0.08.
 - Live control probes (aid#85) on Haiku, three runs: about $0.15.
+- Rewind probes (aid#86) on Haiku: about $0.15 raw, $0.06 through aid's backend.
 - Attachment probes (aid#84) on Haiku: a raw run of two turns, $0.05; aid's backend, two turns, about $0.05.
   Spike discipline: Haiku, microscopic prompts, batch questions per run.

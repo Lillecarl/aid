@@ -40,6 +40,7 @@
     ended: "Claude exited",
     model: "Model changed",
     moved: "Working directory changed",
+    rewound: "Went back to an earlier turn: the dimmed turns above no longer count",
     sandboxed: "Sandbox changed",
     supervised: "Supervisor changed",
     woke: "Claude started a turn by itself",
@@ -59,6 +60,12 @@
     local?: boolean;
     /** A prompt's attachments, served by aid web from the session's store by sha256. */
     attachments?: AttachmentRef[];
+    /** The history turn the row belongs to; rows of a turn still streaming lack it. */
+    turn?: string;
+    /** On a turn's end: the engine can go back there (`Output.anchor`), so the row offers a rewind. */
+    rewindable?: boolean;
+    /** On a rewind's mark: the turn it went back to. The rows between that turn and the mark no longer count. */
+    rewoundTo?: string;
   };
 
   const PAGE = 100;
@@ -186,8 +193,8 @@
     else await toBottom();
   }
 
-  function rowsOf(item: HistoryItem, key: string, seq?: number): Row[] {
-    const row = (kind: Kind, text: string): Row => ({ key, seq, kind, text });
+  function rowsOf(item: HistoryItem, key: string, seq?: number, turn?: string): Row[] {
+    const row = (kind: Kind, text: string): Row => ({ key, seq, kind, text, turn });
     switch (item.type) {
       case "prompt":
         return [{ ...row("user", item.text), attachments: item.attachments }];
@@ -201,7 +208,7 @@
         return [{ ...row("tool", ""), tool: toolOf(item) }];
       case "output": {
         const typed = item.output !== null && typeof item.output !== "string";
-        const meta = row("meta", `[${item.stop_reason}]`);
+        const meta = { ...row("meta", `[${item.stop_reason}]`), rewindable: !!item.anchor && turn !== undefined };
         return typed ? [row("assistant", JSON.stringify(item.output, null, 2)), { ...meta, key: `${key}m` }] : [meta];
       }
       case "error":
@@ -216,6 +223,7 @@
         // Its request is outside the rows loaded.
         return [row("meta", `permission ${item.option_id ?? "cancelled"} (${item.plugin ?? item.by})`)];
       case "lifecycle": {
+        if (item.event === "rewound") return [{ ...row("meta", LIFECYCLE.rewound), rewoundTo: item.detail ?? undefined }];
         const line = row("meta", LIFECYCLE[item.event] + (item.detail ? ` (${item.detail})` : ""));
         return item.summary ? [line, { ...row("summary", item.summary), key: `${key}s` }] : [line];
       }
@@ -230,7 +238,7 @@
 
   /** Add an item's rows to `into`: text and thought deltas join the row before them, and a tool call's update
    * changes the row of its call. */
-  function append(into: Row[], item: HistoryItem, key: string, seq?: number): void {
+  function append(into: Row[], item: HistoryItem, key: string, seq?: number, turn?: string): void {
     const last = into.at(-1);
     if ((item.type === "text" || item.type === "thought") && seq === undefined && last?.seq === undefined) {
       const kind = item.type === "text" ? "assistant" : "thought";
@@ -257,7 +265,7 @@
         return;
       }
     }
-    into.push(...rowsOf(item, key, seq));
+    into.push(...rowsOf(item, key, seq, turn));
   }
 
   /** Turns history shows ended: a stream chunk of one arrives late on the events socket, after its turn's rows. */
@@ -267,7 +275,7 @@
     const out: Row[] = [];
     for (const e of entries) {
       if (e.item.type === "output" || e.item.type === "error") endedTurns.add(e.turn);
-      append(out, e.item, `h${e.seq}`, e.seq);
+      append(out, e.item, `h${e.seq}`, e.seq, e.turn);
     }
     return out;
   }
@@ -424,7 +432,7 @@
     // A recorded entry ends the block the stream topic was showing: history has it joined, or the next event closed
     // it. Both arrive on one socket, in the order the daemon published them.
     rows = rows.filter((r) => r.seq !== undefined || r.local);
-    append(rows, entry.item, `h${entry.seq}`, entry.seq);
+    append(rows, entry.item, `h${entry.seq}`, entry.seq, entry.turn);
     trimTop();
     void follow();
   }
@@ -506,6 +514,29 @@
 
   function failed(e: unknown): void {
     rows.push({ key: `l${liveCount++}`, kind: "error", local: true, text: e instanceof Error ? e.message : String(e) });
+  }
+
+  /** Rows a rewind left behind: those between each rewind's mark and the turn it went back to. */
+  const rewound = $derived.by(() => {
+    const out = new Set<string>();
+    rows.forEach((row, i) => {
+      if (row.rewoundTo === undefined) return;
+      for (const before of rows.slice(0, i).reverse()) {
+        if (before.turn === row.rewoundTo) break;
+        out.add(before.key);
+      }
+    });
+    return out;
+  });
+
+  async function rewindTo(turn: string): Promise<void> {
+    if (!confirm("Go back to the end of this turn? The agent forgets the turns after it; the log keeps them, dimmed."))
+      return;
+    try {
+      await api.rewind(name, turn);
+    } catch (e) {
+      failed(e);
+    }
   }
 
   async function midturn(mode: Midturn): Promise<void> {
@@ -949,6 +980,13 @@
   <button type="button" data-testid="unfold-all" onclick={() => folded.clear()}>Unfold all</button>
 </div>
 {#snippet rowview(row: Row)}
+  {#if rewound.has(row.key)}
+    <div class="rewound" title="Left behind by a rewind: the agent no longer knows this">{@render rowinner(row)}</div>
+  {:else}
+    {@render rowinner(row)}
+  {/if}
+{/snippet}
+{#snippet rowinner(row: Row)}
   {#if FOLDABLE.has(row.kind)}
     <div
       class="{row.kind} foldable"
@@ -990,7 +1028,15 @@
   {:else if row.permission}
     <PermissionCard session={name} request={row.permission.request} decision={row.permission.decision} />
   {:else}
-    <div class={row.kind} data-testid="chat-row">{row.text}</div>
+    <div class={row.kind} data-testid="chat-row">
+      {#if row.rewindable && row.turn !== undefined && !turnRuns && !rewound.has(row.key)}<button
+          type="button"
+          class="rewind"
+          data-testid="rewind"
+          title="Go back to the end of this turn: the agent forgets the turns after it"
+          onclick={() => row.turn !== undefined && rewindTo(row.turn)}>Rewind here</button
+        >{/if}{row.text}
+    </div>
   {/if}
 {/snippet}
 
@@ -1407,6 +1453,13 @@
     color: var(--muted);
     font-size: 0.8em;
     text-align: right;
+  }
+  .rewound {
+    opacity: 0.45;
+  }
+  .rewind {
+    margin-right: 0.5rem;
+    font-size: inherit;
   }
   .error {
     white-space: pre-wrap;

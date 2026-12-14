@@ -130,6 +130,7 @@ export type PageRequest =
   | AnswerPermission
   | SetPermissions
   | SetModel
+  | Rewind
   | SetSandbox
   | SetSupervisor
   | SetTags
@@ -755,6 +756,7 @@ export interface Usage {
  * via the `definition` "Output".
  */
 export interface Output {
+  anchor: string | null;
   output: JsonValue;
   stop_reason: string;
   type: "output";
@@ -917,7 +919,7 @@ export interface Started {
  */
 export interface Lifecycle {
   detail: string | null;
-  event: "compacted" | "cleared" | "ended" | "model" | "moved" | "sandboxed" | "supervised" | "woke";
+  event: "compacted" | "cleared" | "ended" | "model" | "moved" | "rewound" | "sandboxed" | "supervised" | "woke";
   summary: string | null;
   type: "lifecycle";
 }
@@ -1139,6 +1141,21 @@ export interface SetModel {
   model: string;
   op: "set_model";
   session: string;
+}
+/**
+ * Take a session back to the end of an earlier turn: the agent goes on from there, as if the turns after it never
+ * ran. aid's history keeps them, and a `Lifecycle(rewound)` entry, detail that turn, marks the point. Needs the
+ * turn's `Output.anchor` (claude-sdk); refused while a turn runs.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "Rewind".
+ */
+export interface Rewind {
+  anchor?: string | null;
+  id?: string;
+  op: "rewind";
+  session: string;
+  turn: string;
 }
 /**
  * Change a native session's sandbox (`NativeSpec.sandbox`; None turns it off): saved in its spec, and a

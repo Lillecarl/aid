@@ -50,6 +50,7 @@ from aid.protocol import (
     PersonFork,
     PersonMessage,
     Prompt,
+    Rewind,
     SetHidden,
     SetModel,
     SetPermissions,
@@ -104,6 +105,7 @@ type PageRequest = Annotated[
     | AnswerPermission
     | SetPermissions
     | SetModel
+    | Rewind
     | SetSandbox
     | SetSupervisor
     | SetTags

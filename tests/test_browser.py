@@ -446,6 +446,33 @@ async def test_claudes_questions_answer_from_a_form(page: Page, session_daemon: 
     assert '"Which colour?": "Blue", "Which pets?": "Cat, Dog, and a fish"' in stdin
 
 
+async def test_a_rewind_dims_the_turns_it_leaves_behind(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
+    """#86: each claude-sdk turn end offers "Rewind here"; after one, the later turns stay in the log, dimmed."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    env = {
+        "FAKE_CLAUDE_ARGV": str(tmp_path / "argv.log"),
+        "FAKE_CLAUDE_STDIN": str(tmp_path / "stdin.log"),
+        "FAKE_CLAUDE_MODE": "persist",
+    }
+    spec = ClaudeSdkSpec(cwd=str(tmp_path), model="haiku", command=[str(fake)], env=env, aid_tools=False)
+    async with aid.connect(session_daemon) as client:
+        session = await client.create("rewinder", spec)
+        await session.run("first prompt")
+        await session.run("second prompt")
+    await open_session(page, "rewinder")
+    await expect_chat_text(page, "second prompt")
+    page.on("dialog", lambda dialog: dialog.accept())
+    await page.get_by_test_id("rewind").first.click()
+    await expect_chat_text(page, "Went back to an earlier turn")
+    dimmed = page.locator(".rewound")
+    await dimmed.filter(has_text="second prompt").wait_for(timeout=TIMEOUT * 1000)
+    assert await dimmed.filter(has_text="first prompt").count() == 0
+    assert await page.get_by_test_id("rewind").count() == 1  # the rewound turn's end offers none
+    assert "--resume-session-at" not in (tmp_path / "argv.log").read_text()  # the next turn resumes there
+
+
 async def test_tool_card_names_its_file(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
     await anyio.Path(tmp_path / "notes.txt").write_text("remember this\n")
     await seed_session(session_daemon, tmp_path, "reader", "agents:coder", PermissionMode.ALLOW)

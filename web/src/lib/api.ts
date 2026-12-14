@@ -389,6 +389,11 @@ export async function setModel(name: string, model: string): Promise<void> {
   await call({ op: "set_model", session: name, model });
 }
 
+/** Take a session back to the end of an earlier turn; the history keeps the turns after it, marked. */
+export async function rewind(name: string, turn: string): Promise<void> {
+  await call({ op: "rewind", session: name, turn });
+}
+
 /** Change the session supervising this one; null ends supervision. */
 export async function setSupervisor(name: string, supervisor: string | null): Promise<void> {
   await call({ op: "supervisor", session: name, supervisor });

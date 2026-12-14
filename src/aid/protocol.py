@@ -430,6 +430,18 @@ class SetModel(_Request):
     model: Annotated[str, Field(pattern=r"^\S+$")]
 
 
+class Rewind(_Request):
+    """Take a session back to the end of an earlier turn: the agent goes on from there, as if the turns after it never
+    ran. aid's history keeps them, and a `Lifecycle(rewound)` entry, detail that turn, marks the point. Needs the
+    turn's `Output.anchor` (claude-sdk); refused while a turn runs."""
+
+    op: Literal["rewind"] = "rewind"
+    session: str
+    turn: str
+    anchor: str | None = None
+    """The turn's `Output.anchor`, which the daemon sets for the worker, whatever the sender put here."""
+
+
 class GetLive(_Request):
     """The `usertee` output the daemon still holds for a session, as a `LiveChunk`: the newest characters of the
     turn it last came in. Never recorded, so gone with the daemon."""
@@ -634,6 +646,7 @@ type Request = Annotated[
     | AnswerPermission
     | SetPermissions
     | SetModel
+    | Rewind
     | AddPlugin
     | ListPlugins
     | RemovePlugin
@@ -934,11 +947,12 @@ class Lifecycle(_Message):
     entry)."""
 
     type: Literal["lifecycle"] = "lifecycle"
-    event: Literal["compacted", "cleared", "ended", "model", "moved", "sandboxed", "supervised", "woke"]
+    event: Literal["compacted", "cleared", "ended", "model", "moved", "rewound", "sandboxed", "supervised", "woke"]
     detail: str | None = None
     """Why: `manual` or `auto` for a compaction; Claude's exit reason for an end; the new working directory for a
-    move (`ChangeDirectory`); the new sandbox, or `off`, for `SetSandbox`; the new model for `SetModel`; the new
-    supervisor, or `off`, for `SetSupervisor`; what the engine said woke it, if anything, for `woke`."""
+    move (`ChangeDirectory`); the new sandbox, or `off`, for `SetSandbox`; the new model for `SetModel`; the turn
+    gone back to for `Rewind` (the turns after it, up to here, no longer count); the new supervisor, or `off`, for
+    `SetSupervisor`; what the engine said woke it, if anything, for `woke`."""
     summary: str | None = None
     """A compaction's summary: what the agent keeps of the conversation before it."""
 

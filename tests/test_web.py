@@ -302,7 +302,7 @@ async def test_zws_control_relays_what_the_page_may_ask(web: Web, tmp_path: Path
     assert created == [{"reply": "done", "id": "c", "data": {"name": "echo"}}]
     assert [r["reply"] for r in prompted][-1] == "done"
     assert {r["id"] for r in prompted} == {"p"}
-    assert {"type": "output", "output": "turn 1: echo hi", "stop_reason": "end_turn"} in [
+    assert {"type": "output", "output": "turn 1: echo hi", "stop_reason": "end_turn", "anchor": None} in [
         r["event"] for r in prompted if r["reply"] == "event"
     ]
     # Never reaches the daemon: a page may not speak for a claude-tty worker.
