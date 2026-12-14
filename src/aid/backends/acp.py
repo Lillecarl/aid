@@ -89,6 +89,7 @@ if TYPE_CHECKING:
     from anyio.streams.memory import MemoryObjectSendStream
 
     from aid.backends.base import Emit
+    from aid.protocol import AnswerPermission
     from aid.spec import AcpSpec
 
 log = structlog.get_logger(__name__)
@@ -395,15 +396,8 @@ class AcpBackend:
         self._client.waits.cancel_all()
         await self._conn.cancel(session_id=self._session_id)
 
-    def answer_permission(
-        self,
-        request_id: str,
-        option_id: str | None,
-        plugin: str | None = None,
-        text: str | None = None,
-        supervisor: str | None = None,
-    ) -> bool:
-        return self._client.waits.answer(request_id, option_id, plugin, text, supervisor)
+    def answer_permission(self, answer: AnswerPermission) -> bool:
+        return self._client.waits.answer(answer)
 
 
 @asynccontextmanager

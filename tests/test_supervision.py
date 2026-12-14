@@ -30,12 +30,13 @@ from aid.protocol import (
     PermissionRequest,
     PromptEntry,
     QueryResult,
+    QuestionAnswer,
     SendMessage,
     TextDelta,
     ToolCall,
     Usage,
 )
-from aid.spec import AgentSpecAdapter, NativeSpec, PermissionMode
+from aid.spec import AgentSpecAdapter, ClaudeSdkSpec, NativeSpec, PermissionMode
 from plugins.supervision.policy import (
     SUPERVISION_ITEM_CHARS,
     SUPERVISION_LOOP_THRESHOLD,
@@ -49,6 +50,7 @@ from plugins.supervision.policy import (
 )
 from plugins.supervision.rulings import RULINGS_FILE, SCHEMA
 from tests.conftest import py_spec
+from tests.test_claude_sdk import FAKE_CLAUDE, QUESTION_LINE
 from tests.test_events import subscribed
 
 if TYPE_CHECKING:
@@ -643,6 +645,49 @@ async def test_supervisor_mode_asks_the_supervisor_first(daemon: Paths, tmp_path
     assert request.mode is PermissionMode.SUPERVISOR
     [decision] = [item for item in asker_items if isinstance(item, PermissionDecision)]
     assert (decision.by, decision.supervisor) == (PermissionDecider.SUPERVISOR, "boss")
+
+
+async def test_a_supervisor_answers_claudes_questions(daemon: Paths, tmp_path: Path) -> None:
+    """A form routed to the supervisor skips the rules and the classifier; the supervisor answers it with `answers`,
+    and the ruling keeps none of its prose."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    env = {
+        "FAKE_CLAUDE_ARGV": str(tmp_path / "argv.log"),
+        "FAKE_CLAUDE_STDIN": str(tmp_path / "stdin.log"),
+        "FAKE_CLAUDE_MODE": "ask",
+        "FAKE_ASK_LINE": QUESTION_LINE,
+    }
+    spec = ClaudeSdkSpec(
+        cwd=str(tmp_path),
+        model="haiku",
+        command=[str(fake)],
+        env=env,
+        aid_tools=False,
+        supervisor="boss",
+        tool_permissions={"AskUserQuestion": PermissionMode.SUPERVISOR},
+        supervisor_permission_timeout=60,
+        supervisor_permission_absent_timeout=60,
+    )
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            await client.create("boss", py_spec(tmp_path, "agents:supervisor_answerer"))
+            asker = await client.create("claude", spec)
+            with anyio.fail_after(20):
+                await asker.run("ask me")
+            asker_items = [e.item for e in (await asker.history(limit=1000)).entries]
+            ruling = await settled_ruling(client)
+            kept = await rulings(client, "SELECT title, input, said FROM rulings")
+    [decision] = [item for item in asker_items if isinstance(item, PermissionDecision)]
+    assert (decision.by, decision.supervisor) == (PermissionDecider.SUPERVISOR, "boss")
+    assert decision.answers == {
+        "Which colour?": QuestionAnswer(picks=["Red"]),
+        "Which pets?": QuestionAnswer(picks=["Cat"]),
+    }
+    assert '"answers": {"Which colour?": "Red", "Which pets?": "Cat"}' in (tmp_path / "stdin.log").read_text()
+    assert ruling.rows == [["supervisor", "decided", None, "supervisor", "boss", None]]
+    assert kept.rows == [["", "null", None]]
 
 
 async def test_a_forwarded_request_comes_back_to_the_supervisor(daemon: Paths, tmp_path: Path) -> None:

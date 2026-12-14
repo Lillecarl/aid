@@ -42,6 +42,7 @@ from aid.protocol import (
     PromptEntry,
     PublishSupervision,
     QueryResult,
+    QuestionAnswer,
     SearchResults,
     SetAttention,
     SupervisionEvent,
@@ -99,6 +100,8 @@ TURN_ITEMS: Final = (PromptEntry, ToolCall, PermissionRequest, PermissionDecisio
 """Items that belong to a turn: a message's entry carries the message's id, and a start its own."""
 
 _ARGS: Final = TypeAdapter(dict[str, str | int | None])
+_ANSWERS: Final = TypeAdapter[dict[str, str] | None](dict[str, str] | None)
+"""A call's `answers`, a form's, outside `_ARGS`: the only argument that is a mapping."""
 
 SUPERVISOR: Final = "supervisor"
 PERSON: Final = "person"
@@ -117,6 +120,18 @@ CLASSIFIER: Final = "classifier"
 TASK_JUDGED: Final = frozenset({"remove"})
 """Tools the classifier never judges: whether their effect is sound depends on the task, which it does not see.
 Measured: it allowed a remove plan its instructions told it to escalate."""
+
+
+def form_answers(request: PermissionRequest, given: dict[str, str]) -> dict[str, QuestionAnswer]:
+    """A supervisor's answers to a form, by question text: a value naming one of the question's options picks it,
+    any other value is its own words. The daemon checks the questions."""
+    labels = {q.question: {o.label for o in q.options} for q in request.questions or []}
+    return {
+        key: QuestionAnswer(picks=[value]) if value in labels.get(key, set()) else QuestionAnswer(text=value)
+        for key, value in given.items()
+    }
+
+
 CLASSIFIER_SUFFIX: Final = ".classifier"
 """A supervisor's classifier session is `<supervisor[:52]>.classifier`, its `parent` the supervisor."""
 CLASSIFIER_WINDOW: Final = 90.0
@@ -678,7 +693,8 @@ class Supervision(aid.Plugin):
     async def call(self, caller: str | None, method: str, args: dict[str, JsonValue]) -> JsonValue:
         """The supervisor's tools (`aid.supervisor_tools`): each names a session the caller supervises."""
         try:
-            given = _ARGS.validate_python(args)
+            answers = _ANSWERS.validate_python(args.get("answers"))
+            given = _ARGS.validate_python({key: value for key, value in args.items() if key != "answers"})
         except ValidationError as error:
             raise AidError("invalid_args", str(error)) from None
         if method == "query":
@@ -766,6 +782,7 @@ class Supervision(aid.Plugin):
                         request_id=request_id,
                         option_id=None if option is None else str(option),
                         text=None if text is None else str(text),
+                        answers=None if answers is None else form_answers(pending, answers),
                         supervisor=caller,
                     )
                 )

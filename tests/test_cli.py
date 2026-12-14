@@ -18,9 +18,23 @@ from aid.cli import (
     _split_agent_command,  # pyright: ignore[reportPrivateUsage]
     _tags,  # pyright: ignore[reportPrivateUsage]
     _tool_line,  # pyright: ignore[reportPrivateUsage]
+    form_answers,
 )
 from aid.launcher import PRELOAD
-from aid.protocol import Cost, HistoryEntry, QueryResult, SessionInfo, ToolCall, Usage
+from aid.protocol import (
+    Cost,
+    HistoryEntry,
+    PermissionDecider,
+    PermissionDecision,
+    PermissionRequest,
+    QueryResult,
+    Question,
+    QuestionAnswer,
+    QuestionOption,
+    SessionInfo,
+    ToolCall,
+    Usage,
+)
 from aid.spec import (
     AcpSpec,
     AgentKind,
@@ -273,3 +287,43 @@ def test_a_usage_line_shows_its_cost(amount: float, shown: str) -> None:
     )
     line = _history_line(HistoryEntry(seq=5, at=0, turn="t", item=usage), {})
     assert line == f"     5  [usage] 6 in, 42 out claude-haiku-5-5 {shown}"
+
+
+FORM = PermissionRequest(
+    request_id="r",
+    tool_call_id="t",
+    tool_name="AskUserQuestion",
+    options=[],
+    questions=[
+        Question(question="Which colour?", options=[QuestionOption(label="Red"), QuestionOption(label="Blue")]),
+        Question(question="Which pets?", options=[QuestionOption(label="Cat")], multi_select=True),
+    ],
+)
+
+
+def test_a_form_answer_picks_by_label_and_keeps_other_words() -> None:
+    """N names a question by number or text; a label picks, anything else is the answerer's own words."""
+    answers = form_answers(FORM, ["1=Blue", "Which pets?=Cat", "2=a goat", "2=two"])
+    assert answers == {
+        "Which colour?": QuestionAnswer(picks=["Blue"]),
+        "Which pets?": QuestionAnswer(picks=["Cat"], text="a goat, two"),
+    }
+    for wrong in (["3=Red"], ["colour=Red"], ["1="], ["1"]):
+        with pytest.raises(SystemExit):
+            form_answers(FORM, wrong)
+
+
+def test_a_form_lists_its_questions_and_its_answers() -> None:
+    asked = _history_line(HistoryEntry(seq=1, at=0, turn="t", item=FORM), {})
+    assert asked.splitlines()[1:] == [
+        "        1. Which colour? [Red, Blue]",
+        "        2. Which pets? (any number) [Cat]",
+    ]
+    answered = PermissionDecision(
+        request_id="r",
+        option_id=None,
+        answers={"Which pets?": QuestionAnswer(picks=["Cat"], text="a goat")},
+        by=PermissionDecider.PERSON,
+    )
+    line = _history_line(HistoryEntry(seq=2, at=0, turn="t", item=answered), {})
+    assert line == "     2  [permission r] Which pets? = Cat, a goat by person"

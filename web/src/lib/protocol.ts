@@ -438,12 +438,16 @@ export interface AnswerDirectory {
 /**
  * A person's answer to a pending PermissionRequest: one of its options, or None to cancel it. `text`
  * is the person's own words: with an option, alongside the pick; alone, the whole answer, which only a
- * session whose agent reads answer text (the `ask_user` tool) takes.
+ * session whose agent reads answer text (the `ask_user` tool) takes. A form (`PermissionRequest.questions`)
+ * takes `answers` with no option instead.
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "AnswerPermission".
  */
 export interface AnswerPermission {
+  answers?: {
+    [k: string]: QuestionAnswer;
+  } | null;
   id?: string;
   op: "answer_permission";
   option_id: string | null;
@@ -451,6 +455,16 @@ export interface AnswerPermission {
   request_id: string;
   session: string;
   supervisor?: string | null;
+  text?: string | null;
+}
+/**
+ * One question's answer: option labels picked, the answerer's own words, or both.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "QuestionAnswer-Input".
+ */
+export interface QuestionAnswer {
+  picks?: string[];
   text?: string | null;
 }
 /**
@@ -621,6 +635,7 @@ export interface ToolDiff {
  * The agent asks before a tool call, and waits for a PermissionDecision. A session whose permission mode is
  * `ask` waits for a person to answer it (`AnswerPermission`). A question from the `ask_user` tool is the
  * same shape: `tool_name` is the tool, `title` the question, `options` its alternatives (possibly none).
+ * A form (`questions`) offers no options: it is answered by `answers`, or cancelled.
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "PermissionRequest".
@@ -632,6 +647,7 @@ export interface PermissionRequest {
   kind: string | null;
   mode: PermissionMode1 | null;
   options: PermissionChoice[];
+  questions: Question[] | null;
   request_id: string;
   title: string | null;
   tool_call_id: string;
@@ -649,10 +665,33 @@ export interface PermissionChoice {
   recommended: boolean;
 }
 /**
+ * One question of a form an agent asks (Claude's AskUserQuestion).
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "Question".
+ */
+export interface Question {
+  header: string | null;
+  multi_select: boolean;
+  options: QuestionOption[];
+  question: string;
+}
+/**
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "QuestionOption".
+ */
+export interface QuestionOption {
+  description: string | null;
+  label: string;
+}
+/**
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "PermissionDecision".
  */
 export interface PermissionDecision {
+  answers: {
+    [k: string]: QuestionAnswer1;
+  } | null;
   by: PermissionDecider;
   option_id: string | null;
   plugin: string | null;
@@ -660,6 +699,16 @@ export interface PermissionDecision {
   supervisor: string | null;
   text: string | null;
   type: "permission_decision";
+}
+/**
+ * One question's answer: option labels picked, the answerer's own words, or both.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "QuestionAnswer-Output".
+ */
+export interface QuestionAnswer1 {
+  picks: string[];
+  text: string | null;
 }
 /**
  * Tokens a turn used, as its agent reports them; sent just before the turn's Output. None where the agent

@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from "./api";
-  import type { PermissionDecision, PermissionRequest } from "./api";
+  import type { PermissionDecision, PermissionRequest, Question, QuestionAnswer } from "./api";
   import Code from "./Code.svelte";
   import InputView from "./InputView.svelte";
   import { command, hasInput } from "./tools";
@@ -30,22 +30,57 @@
   const recommended = $derived(request.options.find((o) => o.recommended)?.name);
 
   const shell = $derived(command(request.input));
+  const questions = $derived(request.questions ?? null);
+  let picks = $state<Record<string, string[]>>({});
+  let own = $state<Record<string, string>>({});
+
+  // Only the questions with a pick or words go: the agent reads the rest as unanswered.
+  const formAnswers = $derived(
+    Object.fromEntries(
+      (questions ?? []).flatMap((q): [string, QuestionAnswer][] => {
+        const picked = picks[q.question] ?? [];
+        const words = (own[q.question] ?? "").trim();
+        return picked.length > 0 || words ? [[q.question, { picks: picked, text: words || null }]] : [];
+      }),
+    ),
+  );
+
+  function joined(answer: { picks?: string[]; text?: string | null }): string {
+    return [...(answer.picks ?? []), ...(answer.text ? [answer.text] : [])].join(", ");
+  }
+
+  function toggle(question: Question, label: string): void {
+    const current = picks[question.question] ?? [];
+    // A second click clears a single pick too, so the person can answer in their own words alone.
+    picks[question.question] = current.includes(label)
+      ? current.filter((l) => l !== label)
+      : question.multi_select
+        ? [...current, label]
+        : [label];
+  }
+
   const chosen = $derived(
     decision === null
       ? null
       : decision.by === "terminal"
         ? "Answered in the terminal"
-        : decision.option_id === null
-          ? (decision.text ?? "Cancelled")
-          : (request.options.find((o) => o.option_id === decision.option_id)?.name ?? decision.option_id) +
-            (decision.text ? `: ${decision.text}` : ""),
+        : decision.answers
+          ? `${Object.keys(decision.answers).length} of ${questions?.length ?? 0} answered`
+          : decision.option_id === null
+            ? (decision.text ?? (questions !== null ? "Not answered" : "Cancelled"))
+            : (request.options.find((o) => o.option_id === decision.option_id)?.name ?? decision.option_id) +
+              (decision.text ? `: ${decision.text}` : ""),
   );
 
-  async function answer(optionId: string | null, text: string | null): Promise<void> {
+  async function answer(
+    optionId: string | null,
+    text: string | null,
+    answers: Record<string, QuestionAnswer> | null = null,
+  ): Promise<void> {
     sending = true;
     error = "";
     try {
-      await api.answerPermission(session, request.request_id, optionId, text);
+      await api.answerPermission(session, request.request_id, optionId, text, answers);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -56,17 +91,76 @@
 
 <details class="permission" data-testid="permission-box" class:open={decision === null} open={decision === null}>
   <summary class="head">
-    <span class="label">Permission</span>
+    <span class="label">{questions !== null ? "Question" : "Permission"}</span>
     {#if request.tool_name}<span class="tool">{request.tool_name}</span>{/if}
     <span class="title">{request.title ?? request.tool_call_id}</span>
     {#if decision !== null}<span class="decided">{chosen}{decision.plugin ? ` by plugin ${decision.plugin}` : decision.supervisor ? ` by supervisor ${decision.supervisor}` : BY[decision.by]}</span>{/if}
   </summary>
-  {#if shell !== null}
+  {#if questions !== null}
+    {#if decision === null}
+      <form
+        class="form"
+        data-testid="question-form"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void answer(null, null, formAnswers);
+        }}
+      >
+        {#each questions as question (question.question)}
+          <fieldset class="question">
+            <legend>
+              {#if question.header}<span class="header">{question.header}</span>{/if}
+              {question.question}
+              {#if question.multi_select}<span class="note">(any number)</span>{/if}
+            </legend>
+            {#each question.options as option (option.label)}
+              <label class="option">
+                <input
+                  type={question.multi_select ? "checkbox" : "radio"}
+                  name={`${request.request_id}:${question.question}`}
+                  checked={(picks[question.question] ?? []).includes(option.label)}
+                  disabled={sending}
+                  onclick={() => toggle(question, option.label)}
+                />
+                <span>{option.label}</span>
+                {#if option.description}<span class="description">{option.description}</span>{/if}
+              </label>
+            {/each}
+            <input
+              type="text"
+              class="own"
+              placeholder="Your own words…"
+              bind:value={own[question.question]}
+              disabled={sending}
+            />
+          </fieldset>
+        {/each}
+        <div class="choices">
+          <button
+            type="submit"
+            class="allow"
+            data-testid="question-send"
+            disabled={sending || Object.keys(formAnswers).length === 0}>Answer</button
+          >
+          <button type="button" disabled={sending} onclick={() => answer(null, null)} title="Answer nothing">
+            Decline
+          </button>
+        </div>
+      </form>
+    {:else if decision.answers}
+      <dl class="answers">
+        {#each Object.entries(decision.answers) as [question, given] (question)}
+          <dt>{questions.find((q) => q.question === question)?.header ?? question}</dt>
+          <dd>{joined(given)}</dd>
+        {/each}
+      </dl>
+    {/if}
+  {:else if shell !== null}
     <pre>$ <Code text={shell} language="bash" /></pre>
   {:else if hasInput(request.input)}
     <InputView input={request.input} />
   {/if}
-  {#if decision === null}
+  {#if decision === null && questions === null}
     <div class="choices">
       {#each request.options as option (option.option_id)}
         <button
@@ -199,5 +293,55 @@
   }
   .error {
     color: var(--bad);
+  }
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  .question {
+    border: 1px solid var(--line);
+    border-radius: 0.3rem;
+    padding: 0.3rem 0.6rem 0.5rem;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+  .header {
+    font-weight: 600;
+    margin-right: 0.4rem;
+  }
+  .option {
+    display: flex;
+    gap: 0.4rem;
+    align-items: baseline;
+    flex-wrap: wrap;
+  }
+  .description {
+    color: var(--muted);
+    font-size: 0.9em;
+  }
+  .own {
+    font: inherit;
+    color: inherit;
+    background: var(--code-bg);
+    border: 1px solid var(--line);
+    border-radius: 0.3rem;
+    padding: 0.2rem 0.5rem;
+  }
+  .answers {
+    margin: 0;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.2rem 0.8rem;
+  }
+  .answers dt {
+    font-weight: 600;
+  }
+  .answers dd {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 </style>

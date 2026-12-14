@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 
     from aid.backends.base import Emit, Notifier
     from aid.discovery import Catalog
-    from aid.protocol import MessageEntry
+    from aid.protocol import AnswerPermission, MessageEntry
     from aid.spec import NativeSpec, PermissionMode
 
 log = structlog.get_logger(__name__)
@@ -307,15 +307,8 @@ class NativeBackend:
     async def _received(self) -> str | None:
         return arrived(taken) if (taken := await self._take_messages()) else None
 
-    def answer_permission(
-        self,
-        request_id: str,
-        option_id: str | None,
-        plugin: str | None = None,
-        text: str | None = None,
-        supervisor: str | None = None,
-    ) -> bool:
-        return self._coding.waits.answer(request_id, option_id, plugin, text, supervisor)
+    def answer_permission(self, answer: AnswerPermission) -> bool:
+        return self._coding.waits.answer(answer)
 
     async def prompt(self, text: str, emit: Emit, attachments: Sequence[bytes] = ()) -> Output:
         if attachments and self._attachments is None:

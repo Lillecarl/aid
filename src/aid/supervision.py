@@ -114,19 +114,32 @@ async def goal_drop(session: str, goal_id: str) -> str:
 
 
 async def answer_permission(
-    session: str, request_id: str, option_id: str | None = None, text: str | None = None
+    session: str,
+    request_id: str,
+    option_id: str | None = None,
+    text: str | None = None,
+    answers: dict[str, str] | None = None,
 ) -> str:
     """Answer a supervised session's waiting permission request: one of its options, or nothing to cancel
     it. `text` carries your own words: with an option, alongside the pick; alone, the whole answer, which
-    only an `ask_user` question takes. The first resolution wins: when a person answered first, the
+    only an `ask_user` question takes. A request with `questions` takes `answers` instead, by question text:
+    an option's label, or your own words. The first resolution wins: when a person answered first, the
     request is gone, and this says so instead of failing."""
     try:
-        await _call("answer_permission", session=session, request_id=request_id, option_id=option_id, text=text)
+        await _call(
+            "answer_permission",
+            session=session,
+            request_id=request_id,
+            option_id=option_id,
+            text=text,
+            answers=dict(answers) if answers is not None else None,
+        )
     except AidError as error:
         if error.code == "no_pending":
             return "The request is gone: a person answered it first, or the turn moved on."
         raise
-    return f"Answered {request_id} with {option_id if option_id is not None else 'a cancel'}."
+    how = "your answers" if answers else option_id if option_id is not None else "a cancel"
+    return f"Answered {request_id} with {how}."
 
 
 async def forward_permission(session: str, request_id: str, note: str) -> str:

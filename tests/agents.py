@@ -571,6 +571,11 @@ def _answering_decide(messages: list[ModelMessage], info: AgentInfo) -> ModelRes
     request = re.search(r"request ([0-9a-f]+)", prompt)
     options = re.findall(r"(?m)^- (\S+):", prompt)
     called = {p.tool_name for m in messages for p in m.parts if isinstance(p, ToolCallPart)}
+    form = dict(re.findall(r"(?m)^- (.+?) \[([^,\]]+)", prompt)) if "It is a form" in prompt else {}
+    if _user_prompts(messages) == 1 and session and request and form and "answer_permission" not in called:
+        answers: dict[str, JsonValue] = dict(form)  # Each question's first label.
+        args: dict[str, JsonValue] = {"session": session.group(1), "request_id": request.group(1), "answers": answers}
+        return ModelResponse(parts=[ToolCallPart("answer_permission", args, tool_call_id="call0")])
     if _user_prompts(messages) == 1 and session and request and options and "answer_permission" not in called:
         return ModelResponse(
             parts=[

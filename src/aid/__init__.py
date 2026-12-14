@@ -20,6 +20,8 @@ from aid.protocol import HistoryPage as HistoryPage
 from aid.protocol import Output as Output
 from aid.protocol import PermissionDecision as PermissionDecision
 from aid.protocol import PermissionRequest as PermissionRequest
+from aid.protocol import Question as Question
+from aid.protocol import QuestionAnswer as QuestionAnswer
 from aid.protocol import SessionEvent as SessionEvent
 from aid.protocol import SessionInfo as SessionInfo
 from aid.protocol import TextDelta as TextDelta

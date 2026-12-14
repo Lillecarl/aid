@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import pytest
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from aid.backends import claude_sdk
 from aid.backends.claude_sdk import SESSION_ID_FILE, ClaudeSdkBackend, open_sdk
 from aid.mcp import AID_TOOLS_RULE, MCP_CONFIG_FILE
 from aid.protocol import (
     AidError,
+    AnswerPermission,
     Output,
     PermissionDecider,
     PermissionDecision,
     PermissionRequest,
+    QuestionAnswer,
     RemoteControl,
     TextDelta,
     ThoughtDelta,
@@ -40,9 +42,43 @@ PERMISSION_LINE = (
     '"tool_name":"Bash","action_description":"Run echo hi","tool_use_id":"tu-1","input":{"command":"echo hi"}}}'
 )
 
+QUESTIONS: Final = {
+    "questions": [
+        {
+            "question": "Which colour?",
+            "header": "Colour",
+            "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": "cool"}],
+            "multiSelect": False,
+        },
+        {
+            "question": "Which pets?",
+            "header": "Pets",
+            "options": [{"label": "Cat", "description": "", "preview": "kept"}, {"label": "Dog", "description": ""}],
+            "multiSelect": True,
+        },
+    ]
+}
+"""AskUserQuestion's input as Claude Code 2.1.346 sends it; `preview` stands for a field aid does not model."""
+
+QUESTION_LINE: Final = json.dumps(
+    {
+        "type": "control_request",
+        "request_id": "cr-1",
+        "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "AskUserQuestion",
+            "display_name": "AskUserQuestion",
+            "input": QUESTIONS,
+            "tool_use_id": "tu-1",
+            "requires_user_interaction": True,
+        },
+    }
+)
+
 FAKE_CLAUDE = """\
 #!/bin/sh
 echo "$@" >> "$FAKE_CLAUDE_ARGV"
+permission_line='__PERMISSION_LINE__'
 # Real claude serves turns until stdin closes; the other modes end after one, as a process that died would.
 if [ "$FAKE_CLAUDE_MODE" = persist ]; then
   n=0
@@ -161,7 +197,7 @@ case "$FAKE_CLAUDE_MODE" in
   ask)
     read rcline
     echo "$rcline" >> "$FAKE_CLAUDE_STDIN"
-    echo '__PERMISSION_LINE__'
+    echo "${FAKE_ASK_LINE:-$permission_line}"
     if read -t 15 answer; then
       echo "$answer" >> "$FAKE_CLAUDE_STDIN"
     fi
@@ -171,14 +207,14 @@ case "$FAKE_CLAUDE_MODE" in
   ask_timeout)
     read rcline
     echo "$rcline" >> "$FAKE_CLAUDE_STDIN"
-    echo '__PERMISSION_LINE__'
+    echo "${FAKE_ASK_LINE:-$permission_line}"
     if read -t 5 answer; then
       echo "$answer" >> "$FAKE_CLAUDE_STDIN"
     fi
     ;;
   ask_hang)
     # As claude 2.1.330 answers an interrupt during an ask: it withdraws the ask and ends the turn.
-    echo '__PERMISSION_LINE__'
+    echo "${FAKE_ASK_LINE:-$permission_line}"
     while read line; do
       echo "$line" >> "$FAKE_CLAUDE_STDIN"
       case "$line" in *'"interrupt"'*)
@@ -439,6 +475,156 @@ async def test_ask_timeout_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert '"deny"' in stdin_log.read_text()
 
 
+def control_answer(stdin_log: Path) -> JsonValue:
+    """The answer aid wrote to the fake's one control request."""
+    [line] = [line for line in stdin_log.read_text().splitlines() if '"control_response"' in line]
+    return json.loads(line)["response"]["response"]
+
+
+async def ask_questions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: AnswerPermission | None,
+    line: str = QUESTION_LINE,
+    *,
+    spec: dict[str, object],
+) -> tuple[list[SessionEvent], JsonValue]:
+    """One turn in which Claude asks `line`, answered with `answer` once it waits; the events and aid's reply."""
+    fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ask")
+    monkeypatch.setenv("FAKE_ASK_LINE", line)
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    events: list[SessionEvent] = []
+    asked = anyio.Event()
+
+    async def emit(event: SessionEvent) -> None:
+        events.append(event)
+        if isinstance(event, PermissionRequest):
+            asked.set()
+
+    async def answering(backend: ClaudeSdkBackend, answer: AnswerPermission) -> None:
+        await asked.wait()
+        [request] = [event for event in events if isinstance(event, PermissionRequest)]
+        while True:  # The wait opens just after the request is emitted.
+            if backend.answer_permission(answer.model_copy(update={"request_id": request.request_id})):
+                return
+            await anyio.sleep(0.01)
+
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake, **spec), state) as backend, anyio.create_task_group() as tg:
+            if answer is not None:
+                tg.start_soon(answering, backend, answer)
+            await backend.prompt("ask me", emit)
+    return events, control_answer(stdin_log)
+
+
+async def test_a_person_answers_claudes_questions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """AskUserQuestion is a form: the answers go back as `updatedInput.answers`, a multi-select's picks and words
+    joined, beside the input Claude sent, fields aid does not model included."""
+    answers = {
+        "Which colour?": QuestionAnswer(picks=["Blue"]),
+        "Which pets?": QuestionAnswer(picks=["Cat", "Dog"], text="and a fish"),
+    }
+    answer = AnswerPermission(session="s", request_id="", option_id=None, answers=answers)
+    events, reply = await ask_questions(tmp_path, monkeypatch, answer, spec={"permission": PermissionMode.ASK})
+    [request] = [event for event in events if isinstance(event, PermissionRequest)]
+    assert request.options == []
+    assert [(q.header, q.multi_select, [o.label for o in q.options]) for q in request.questions or []] == [
+        ("Colour", False, ["Red", "Blue"]),
+        ("Pets", True, ["Cat", "Dog"]),
+    ]
+    [decision] = [event for event in events if isinstance(event, PermissionDecision)]
+    assert (decision.by, decision.answers) == (PermissionDecider.PERSON, answers)
+    assert reply == {
+        "behavior": "allow",
+        "updatedInput": {**QUESTIONS, "answers": {"Which colour?": "Blue", "Which pets?": "Cat, Dog, and a fish"}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("spec", "answer", "by", "message"),
+    [
+        ({"permission": PermissionMode.ALLOW}, None, PermissionDecider.POLICY, "No one is watching to answer"),
+        ({"permission": PermissionMode.DENY}, None, PermissionDecider.POLICY, "This session declines questions"),
+        (
+            {"permission": PermissionMode.ASK, "permission_timeout": 1},
+            None,
+            PermissionDecider.TIMEOUT,
+            "Nobody answered in time",
+        ),
+        (
+            {"permission": PermissionMode.ASK},
+            AnswerPermission(session="s", request_id="", option_id=None),
+            PermissionDecider.PERSON,
+            "The person declined to answer",
+        ),
+    ],
+)
+async def test_unanswered_questions_tell_claude_why(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: dict[str, object],
+    answer: AnswerPermission | None,
+    by: PermissionDecider,
+    message: str,
+) -> None:
+    """A policy cannot answer a question: Claude reads a deny saying why, and goes on with its own judgment."""
+    events, reply = await ask_questions(tmp_path, monkeypatch, answer, spec=spec)
+    [decision] = [event for event in events if isinstance(event, PermissionDecision)]
+    assert (decision.by, decision.option_id, decision.answers) == (by, None, None)
+    assert reply == {"behavior": "deny", "message": f"{message}; proceed with your best judgment."}
+
+
+async def test_questions_shaped_otherwise_ask_as_any_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    line = QUESTION_LINE.replace(json.dumps(QUESTIONS), json.dumps({"questions": "which?"}))
+    events, reply = await ask_questions(tmp_path, monkeypatch, None, line, spec={"permission": PermissionMode.ALLOW})
+    [request] = [event for event in events if isinstance(event, PermissionRequest)]
+    assert (request.questions, request.options) == (None, claude_sdk.SDK_OPTIONS)
+    assert reply == {"behavior": "allow"}
+
+
+async def test_a_form_takes_only_answers_that_fit_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker rechecks what the daemon checked: a wrong answer leaves the question waiting."""
+    wrong = [
+        {"Which colour?": QuestionAnswer(picks=["Green"])},
+        {"Which colour?": QuestionAnswer(picks=["Red", "Blue"])},
+        {"Which size?": QuestionAnswer(text="big")},
+        {},
+    ]
+    right = {"Which colour?": QuestionAnswer(text="green, really")}
+    refused: list[bool] = []
+
+    async def answer_wrong_first(backend: ClaudeSdkBackend, request_id: str) -> None:
+        for answers in wrong:
+            given = AnswerPermission(session="s", request_id=request_id, option_id=None, answers=answers)
+            refused.append(not backend.answer_permission(given))
+        given = AnswerPermission(session="s", request_id=request_id, option_id="allow", answers=right)
+        refused.append(not backend.answer_permission(given))
+        given = AnswerPermission(session="s", request_id=request_id, option_id=None, answers=right)
+        assert backend.answer_permission(given)
+
+    fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ask")
+    monkeypatch.setenv("FAKE_ASK_LINE", QUESTION_LINE)
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    with anyio.fail_after(15):
+        spec = make_spec(tmp_path, fake, permission=PermissionMode.ASK)
+        async with open_sdk(spec, state) as backend, anyio.create_task_group() as tg:
+
+            async def emit(event: SessionEvent) -> None:
+                if isinstance(event, PermissionRequest):
+                    tg.start_soon(answer_wrong_first, backend, event.request_id)
+
+            await backend.prompt("ask me", emit)
+    assert refused == [True] * 5
+    assert control_answer(stdin_log) == {
+        "behavior": "allow",
+        "updatedInput": {**QUESTIONS, "answers": {"Which colour?": "green, really"}},
+    }
+
+
 async def test_tool_modes_become_claudes_own_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """allow and deny go to Claude Code as tool flags, ask as a setting; a change restarts the running process for
     the next prompt, resumed."""
@@ -511,10 +697,12 @@ async def cancel_when(
     return outputs[0]
 
 
-async def test_cancelled_ask_interrupts_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("line", [PERMISSION_LINE, QUESTION_LINE], ids=["tool", "questions"])
+async def test_cancelled_ask_interrupts_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str) -> None:
     """`cancel` during an ASK wait interrupts: Claude withdraws the ask, so aid answers nothing, and the turn ends
     cancelled on its `result`."""
     fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_ASK_LINE", line)
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ask_hang")
     state = anyio.Path(str(tmp_path / "state"))
     await state.mkdir()

@@ -93,7 +93,7 @@ def permission_review_text(name: str, request: PermissionRequest, *, final: bool
         f"Supervised session {name!r} waits on permission (request {request.request_id}"
         f", tool {request.tool_name or 'a question'}): {request.title or 'no question given'}."
     ]
-    if request.input is not None:
+    if request.input is not None and request.questions is None:  # A form's input is its questions, listed below.
         rendered = json.dumps(request.input, indent=1, default=str)
         if len(rendered) > PERMISSION_INPUT_CHARS:
             rendered = (
@@ -115,7 +115,14 @@ def permission_review_text(name: str, request: PermissionRequest, *, final: bool
         f"- {option.option_id}: {option.name}{' (recommended)' if option.recommended else ''}"
         for option in request.options
     ]
-    lines.extend(options or ["(It offers no options: answer only with words, or not at all.)"])
+    if request.questions is not None:
+        lines.append("It is a form. Answer with `answers`: each question's text → an option's label or your own words.")
+        lines.extend(
+            f"- {q.question}" + (f" [{', '.join(o.label for o in q.options)}]" if q.options else "")
+            for q in request.questions
+        )
+    else:
+        lines.extend(options or ["(It offers no options: answer only with words, or not at all.)"])
     lines.append(
         "Read the session's recent history (supervised_history, supervised_entry) to judge what the call is for. "
         f"Answer with the answer_permission tool, naming {name!r} and the request id."

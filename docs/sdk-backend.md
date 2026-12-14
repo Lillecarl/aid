@@ -107,6 +107,33 @@ aid ALLOW runs bypassPermissions, ASK runs default (prompts surface as
 (`tool_name`, `action_description`, `tool_use_id`, `request_id`, `input`)
 were read in structuredIO.ts, not yet captured live.
 
+## Questions (AskUserQuestion)
+
+Measured on 2.1.346 with Haiku (aid#82):
+
+- Claude asks AskUserQuestion through `can_use_tool`, with
+  `requires_user_interaction: true`. It asks with no rules set, with
+  `--allowedTools AskUserQuestion`, and under an ask rule.
+- `input.questions` is a list (two in every probe). Each has `question`,
+  `header`, `options` (`label`, `description`) and `multiSelect`.
+- Allow with `updatedInput: {questions, answers}`, where `answers` maps a
+  question's text to a string. With one label per question, Claude read
+  "Your questions have been answered: "Q"="A", …". With words outside the
+  labels for one question and "Cat, Dog" for the multi-select, it read "The
+  user answered: …" instead, and repeated both as given. t3code also joins
+  multi-select labels with ", ".
+- Allow without `answers`: Claude reads "The user did not answer the
+  questions." (not an error).
+- Deny with a `message`: Claude reads the message as an error result.
+
+aid shows the questions as one form (`PermissionRequest.questions`, with no
+options). A person answers with `AnswerPermission.answers`: picks plus their
+own words per question. Anything else goes to Claude as a deny whose message
+says why: a policy (allow: nobody watches; deny: the session declines
+questions), a timeout, or the person declining. A turn cancel sends nothing,
+as for any ask. Input that does not parse as above asks Yes/No, as any tool
+does.
+
 ## Resume and abort
 
 - `--resume <session-id>` continues the on-disk transcript

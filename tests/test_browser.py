@@ -25,7 +25,7 @@ from pydantic import JsonValue
 import aid
 from aid.plugins import ENV_PLUGINS_PATH
 from aid.protocol import Cost, MessageEntry, Usage, Withdrawn
-from aid.spec import PermissionMode, Sandbox
+from aid.spec import ClaudeSdkSpec, PermissionMode, Sandbox
 from tests.browser_harness import (
     expect_chat_text,
     expect_title,
@@ -40,6 +40,7 @@ from tests.browser_harness import (
 from tests.conftest import py_spec
 from tests.test_agents import AGENT_DIR
 from tests.test_attachments import pdf, png
+from tests.test_claude_sdk import FAKE_CLAUDE, QUESTION_LINE
 from tests.test_sandbox import needs_bwrap
 from tests.web_harness import ALLOWED, ASSETS, TIMEOUT, needs_dex
 
@@ -409,6 +410,40 @@ async def test_ask_user_marks_recommended(page: Page, session_daemon: Paths, tmp
     await box.get_by_role("button", name="sqlite (recommended)").click()
     await expect_chat_text(page, 'picked "sqlite"')
     await wait_for_idle(page)
+
+
+async def test_claudes_questions_answer_from_a_form(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
+    """Claude's AskUserQuestion is one form: a radio for one pick, checkboxes for many, words beside them."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    env = {
+        "FAKE_CLAUDE_ARGV": str(tmp_path / "argv.log"),
+        "FAKE_CLAUDE_STDIN": str(tmp_path / "stdin.log"),
+        "FAKE_CLAUDE_MODE": "ask",
+        "FAKE_ASK_LINE": QUESTION_LINE,
+    }
+    spec = ClaudeSdkSpec(
+        cwd=str(tmp_path), model="haiku", command=[str(fake)], env=env, aid_tools=False, permission=PermissionMode.ASK
+    )
+    async with aid.connect(session_daemon) as client:
+        await client.create("asker", spec)
+    await open_session(page, "asker")
+    await send_chat(page, "ask me")
+    form = page.get_by_test_id("question-form")
+    await form.wait_for(timeout=TIMEOUT * 1000)
+    await form.get_by_text("warm").wait_for(timeout=TIMEOUT * 1000)
+    await form.get_by_role("radio", name=re.compile("^Blue")).check()
+    await form.get_by_role("checkbox", name=re.compile("^Cat")).check()
+    await form.get_by_role("checkbox", name=re.compile("^Dog")).check()
+    await form.get_by_placeholder("Your own words…").nth(1).fill("and a fish")
+    await form.get_by_test_id("question-send").click()
+    await wait_for_idle(page)
+    box = page.get_by_test_id("permission-box").filter(has_text="2 questions")
+    await box.get_by_text("2 of 2 answered").wait_for(timeout=TIMEOUT * 1000)
+    assert "Cat, Dog, and a fish" in (await box.text_content() or "")
+    stdin = (tmp_path / "stdin.log").read_text()
+    assert '"Which colour?": "Blue", "Which pets?": "Cat, Dog, and a fish"' in stdin
 
 
 async def test_tool_card_names_its_file(page: Page, session_daemon: Paths, tmp_path: Path) -> None:

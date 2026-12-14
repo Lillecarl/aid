@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING
 
 import anyio
 
-from aid.protocol import PermissionDecider, PermissionDecision
+from aid.protocol import PermissionDecider, PermissionDecision, answers_problem
 
 if TYPE_CHECKING:
-    from aid.protocol import PermissionRequest
+    from aid.protocol import AnswerPermission, PermissionRequest, QuestionAnswer
 
 
 @dataclass
@@ -43,33 +43,43 @@ class PermissionWaits:
         plugin: str | None = None,
         text: str | None = None,
         supervisor: str | None = None,
+        answers: dict[str, QuestionAnswer] | None = None,
     ) -> bool:
-        """False when no such request waits, or the option is not one of its own."""
+        """False when no such request waits, or the option or answers do not fit it."""
         wait = self._waits.get(request_id)
         if wait is None or wait.answered.is_set():
             return False
         if option_id is not None and option_id not in {o.option_id for o in wait.request.options}:
             return False
+        if answers is not None and (option_id is not None or answers_problem(wait.request, answers) is not None):
+            return False
         wait.decision = PermissionDecision(
-            request_id=request_id, option_id=option_id, by=by, plugin=plugin, text=text, supervisor=supervisor
+            request_id=request_id,
+            option_id=option_id,
+            by=by,
+            plugin=plugin,
+            text=text,
+            supervisor=supervisor,
+            answers=answers,
         )
         wait.answered.set()
         return True
 
-    def answer(
-        self,
-        request_id: str,
-        option_id: str | None,
-        plugin: str | None = None,
-        text: str | None = None,
-        supervisor: str | None = None,
-    ) -> bool:
-        """A person's answer, that plugin's with `plugin`, or the supervision link's supervisor with
-        `supervisor`: the daemon stamps the last two, a waiter never claims them."""
-        if supervisor is not None:
-            return self.settle(request_id, option_id, PermissionDecider.SUPERVISOR, text=text, supervisor=supervisor)
+    def answer(self, answer: AnswerPermission) -> bool:
+        """A person's answer, a plugin's when the daemon stamped `plugin`, or the supervision link's supervisor's
+        when it stamped `supervisor`: a waiter never claims either."""
+        if answer.supervisor is not None:
+            by = PermissionDecider.SUPERVISOR
+        else:
+            by = PermissionDecider.PLUGIN if answer.plugin else PermissionDecider.PERSON
         return self.settle(
-            request_id, option_id, PermissionDecider.PLUGIN if plugin else PermissionDecider.PERSON, plugin, text
+            answer.request_id,
+            answer.option_id,
+            by,
+            plugin=answer.plugin if by is PermissionDecider.PLUGIN else None,
+            text=answer.text,
+            supervisor=answer.supervisor,
+            answers=answer.answers,
         )
 
     def cancel_all(self) -> None:

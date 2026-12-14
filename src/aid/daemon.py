@@ -110,6 +110,7 @@ from aid.protocol import (
     WithdrawMessage,
     Woke,
     WorkOutput,
+    answers_problem,
     decode_reply,
     decode_request,
     encode,
@@ -919,7 +920,7 @@ class Daemon:
                 return None
             case AnswerPermission():
                 session = self._session(request.session)
-                self._checked_pending(session, request.request_id, request.option_id, request.text)
+                self._checked_pending(session, request)
                 self._routes[request.id] = _Route(client, session.name)
                 supervisor = request.supervisor if self._granted(client, Grant.SUPERVISE) else None
                 await self._send_worker(
@@ -1587,18 +1588,22 @@ class Daemon:
         """A message from aid itself about the session's own state; it reads plainly, and wakes the session."""
         await self._accept_message(session, MessageEntry(sender=f"{AID_SENDER}directory", text=text), uuid.uuid4().hex)
 
-    def _checked_pending(
-        self, session: _Session, request_id: str, option_id: str | None, text: str | None
-    ) -> PermissionRequest:
-        """The permission request an answer may settle: still waited on, with one of its own options. Text
-        with no pick is the whole answer, and only the ask_user tool reads answer text: a permission gate
-        answers allow or deny, and anywhere else the text alone would read as a cancel while its words went
-        nowhere."""
-        if (pending := session.permissions.get(request_id)) is None:
-            raise AidError("no_pending", f"{session.name!r} waits on no permission request {request_id}")
+    def _checked_pending(self, session: _Session, answer: AnswerPermission) -> PermissionRequest:
+        """The permission request an answer may settle: still waited on, with one of its own options, or a form
+        with answers that fit it. Text with no pick is the whole answer, and only the ask_user tool reads answer
+        text: a permission gate answers allow or deny, and anywhere else the text alone would read as a cancel
+        while its words went nowhere."""
+        option_id, text = answer.option_id, answer.text
+        if (pending := session.permissions.get(answer.request_id)) is None:
+            raise AidError("no_pending", f"{session.name!r} waits on no permission request {answer.request_id}")
         if option_id is not None and option_id not in {o.option_id for o in pending.options}:
             raise AidError("no_option", f"the request has no option {option_id!r}")
-        if (
+        if answer.answers is not None:
+            if option_id is not None or text is not None:
+                raise AidError("bad_answers", "answers go alone, with no option or text")
+            if (problem := answers_problem(pending, answer.answers)) is not None:
+                raise AidError("bad_answers", problem)
+        elif (
             option_id is None
             and text is not None
             and (not isinstance(session.spec, NativeSpec) or pending.tool_name != "ask_user")

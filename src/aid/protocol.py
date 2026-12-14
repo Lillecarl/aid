@@ -379,16 +379,29 @@ class GetStatus(_Request):
     session: str
 
 
+class QuestionAnswer(_Message):
+    """One question's answer: option labels picked, the answerer's own words, or both."""
+
+    picks: list[str] = []
+    text: str | None = None
+
+    def joined(self) -> str:
+        """The picks, then the words, as one line: ", " between them."""
+        return ", ".join([*self.picks, *([self.text] if self.text else [])])
+
+
 class AnswerPermission(_Request):
     """A person's answer to a pending PermissionRequest: one of its options, or None to cancel it. `text`
     is the person's own words: with an option, alongside the pick; alone, the whole answer, which only a
-    session whose agent reads answer text (the `ask_user` tool) takes."""
+    session whose agent reads answer text (the `ask_user` tool) takes. A form (`PermissionRequest.questions`)
+    takes `answers` with no option instead."""
 
     op: Literal["answer_permission"] = "answer_permission"
     session: str
     request_id: str
     option_id: str | None
     text: str | None = None
+    answers: dict[str, QuestionAnswer] | None = None
     plugin: str | None = None
     """The plugin answering. The daemon sets it from the connection's key, whatever the sender put here."""
     supervisor: str | None = None
@@ -783,10 +796,26 @@ class PermissionChoice(_Message):
     """The `ask_user` alternative picked automatically when nobody answers in time."""
 
 
+class QuestionOption(_Message):
+    label: str
+    description: str | None = None
+
+
+class Question(_Message):
+    """One question of a form an agent asks (Claude's AskUserQuestion)."""
+
+    question: str
+    header: str | None = None
+    """A short tag for the question."""
+    options: list[QuestionOption] = []
+    multi_select: bool = False
+
+
 class PermissionRequest(_Message):
     """The agent asks before a tool call, and waits for a PermissionDecision. A session whose permission mode is
     `ask` waits for a person to answer it (`AnswerPermission`). A question from the `ask_user` tool is the
-    same shape: `tool_name` is the tool, `title` the question, `options` its alternatives (possibly none)."""
+    same shape: `tool_name` is the tool, `title` the question, `options` its alternatives (possibly none).
+    A form (`questions`) offers no options: it is answered by `answers`, or cancelled."""
 
     type: Literal["permission_request"] = "permission_request"
     request_id: str
@@ -799,6 +828,28 @@ class PermissionRequest(_Message):
     mode: PermissionMode | None = None
     """The tool's mode when the agent asked: who answers first. None where aid does not know it (Claude's own
     asking, for a tool `tool_permissions` names no mode for)."""
+    questions: list[Question] | None = None
+
+
+def answers_problem(request: PermissionRequest, answers: dict[str, QuestionAnswer]) -> str | None:
+    """Why `answers` cannot answer `request`, or None. Keys are question texts; questions left out go
+    unanswered."""
+    if request.questions is None:
+        return "this request takes an option, not answers"
+    if not answers:
+        return "no question answered; cancel instead"
+    asked = {q.question: q for q in request.questions}
+    for key, answer in answers.items():
+        if (question := asked.get(key)) is None:
+            return f"no question {key!r}"
+        if not answer.picks and not answer.text:
+            return f"{key!r}: an answer needs a pick or your own words"
+        labels = {o.label for o in question.options}
+        if unknown := [pick for pick in answer.picks if pick not in labels]:
+            return f"{key!r}: {unknown[0]!r} is not one of its options"
+        if not question.multi_select and len(answer.picks) > 1:
+            return f"{key!r} takes one pick"
+    return None
 
 
 class PermissionDecider(StrEnum):
@@ -823,9 +874,11 @@ class PermissionDecision(_Message):
     type: Literal["permission_decision"] = "permission_decision"
     request_id: str
     option_id: str | None
-    """The chosen option; None when the request was cancelled."""
+    """The chosen option; None when the request was cancelled, or a form answered (`answers`)."""
     text: str | None = None
     """The person's own words, with the pick or alone."""
+    answers: dict[str, QuestionAnswer] | None = None
+    """A form's answers, by question text."""
     by: PermissionDecider
     plugin: str | None = None
     """The plugin that answered, when `by` is plugin."""

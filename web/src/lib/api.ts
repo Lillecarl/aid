@@ -18,6 +18,7 @@ import type {
   PageReply,
   PageRequest,
   PermissionMode,
+  QuestionAnswer,
   Sandbox,
   SessionEvent,
   SessionInfo,
@@ -343,12 +344,14 @@ export async function control(
 }
 
 /** Answer a permission request the session waits on: one of its options, or null to cancel it. `text` is
- * your own words: with an option, alongside the pick; alone, the whole answer to an `ask_user` question. */
+ * your own words: with an option, alongside the pick; alone, the whole answer to an `ask_user` question.
+ * A form (`questions`) takes `answers` by question text, with a null option. */
 export async function answerPermission(
   name: string,
   requestId: string,
   optionId: string | null,
   text?: string | null,
+  answers?: Record<string, QuestionAnswer> | null,
 ): Promise<void> {
   await call({
     op: "answer_permission",
@@ -356,6 +359,7 @@ export async function answerPermission(
     request_id: requestId,
     option_id: optionId,
     ...(text == null ? {} : { text }),
+    ...(answers == null ? {} : { answers }),
   });
 }
 

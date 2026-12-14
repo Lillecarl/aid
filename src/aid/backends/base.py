@@ -8,7 +8,7 @@ from aid.protocol import AidError
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from aid.protocol import Output, SessionEvent, SessionTool, Started
+    from aid.protocol import AnswerPermission, Output, SessionEvent, SessionTool, Started
     from aid.spec import PermissionMode
 
 type Emit = Callable[[SessionEvent], Awaitable[None]]
@@ -76,18 +76,11 @@ class WakingBackend(Backend, Protocol):
 class PermissionBackend(Backend, Protocol):
     """A backend whose agent can wait on a person's answer to a PermissionRequest."""
 
-    def answer_permission(
-        self,
-        request_id: str,
-        option_id: str | None,
-        plugin: str | None = None,
-        text: str | None = None,
-        supervisor: str | None = None,
-    ) -> bool:
-        """False when no such request waits, or the option is not one of its own. `plugin` names the plugin
-        answering; None is a person. `supervisor` names the supervision link's supervisor answering; the
-        daemon sets it, a worker never does. `text` is the answerer's own words; only a waiter that reads
-        answer text (the `ask_user` tool) hands it to its agent."""
+    def answer_permission(self, answer: AnswerPermission) -> bool:
+        """False when no such request waits, or the option or answers do not fit it. `plugin` names the plugin
+        answering, None a person; `supervisor` the supervision link's supervisor: the daemon sets both. `text`
+        is the answerer's own words; only a waiter that reads answer text (the `ask_user` tool) hands it to its
+        agent."""
         ...
 
 

@@ -70,6 +70,7 @@ from aid.protocol import (
     OpenWork,
     Output,
     Prompt,
+    QuestionAnswer,
     ReceiveMessages,
     RemovePlugin,
     Reply,
@@ -618,12 +619,18 @@ class Session:
             raise AidError("compact_failed", f"compaction returned {result!r}")
         return result
 
-    async def answer(self, request_id: str, option_id: str | None, text: str | None = None) -> None:
+    async def answer(
+        self,
+        request_id: str,
+        option_id: str | None,
+        text: str | None = None,
+        answers: dict[str, QuestionAnswer] | None = None,
+    ) -> None:
         """Answer a PermissionRequest the session waits on: one of its options, or None to cancel it. `text`
         is your own words: with an option, alongside the pick; alone, the whole answer to an `ask_user`
-        question."""
+        question. A form (`PermissionRequest.questions`) takes `answers` by question text, with no option."""
         await self._client.call(
-            AnswerPermission(session=self.name, request_id=request_id, option_id=option_id, text=text)
+            AnswerPermission(session=self.name, request_id=request_id, option_id=option_id, text=text, answers=answers)
         )
 
     async def set_permissions(

@@ -40,6 +40,7 @@ from aid.protocol import (
     PermissionRequest,
     PromptEntry,
     QueryResult,
+    QuestionAnswer,
     RemoteControl,
     SessionInfo,
     SlotUse,
@@ -362,6 +363,14 @@ def _parser() -> argparse.ArgumentParser:
     answer.add_argument("request", help="the request id, as `aid prompt` and `aid history` print it")
     answer.add_argument("option", nargs="?", help="the option id to choose; none cancels the request")
     answer.add_argument("--text", help="your own words: with an option, alongside the pick; alone, the whole answer")
+    answer.add_argument(
+        "--answer",
+        action="append",
+        default=[],
+        metavar="N=VALUE",
+        help="answer question N (its number or text) of a form: an option's label picks it, other words answer in "
+        "your own; repeat for more",
+    )
 
     cd = sub.add_parser("cd", help="move a session to another working directory, or answer its agent's request to")
     cd.add_argument("name")
@@ -727,6 +736,13 @@ def _session_line(info: SessionInfo) -> str:
 
 def _permission_line(item: PermissionRequest | PermissionDecision) -> str:
     match item:
+        case PermissionRequest(questions=list(questions)):
+            lines = [f"[permission {item.request_id}] {item.tool_name or ''} asks (answer with --answer N=VALUE):"]
+            for number, question in enumerate(questions, 1):
+                many = " (any number)" if question.multi_select else ""
+                labels = ", ".join(o.label for o in question.options)
+                lines.append(f"        {number}. {question.question}{many}" + (f" [{labels}]" if labels else ""))
+            return "\n".join(lines)
         case PermissionRequest():
             options = ", ".join(f"{o.option_id} ({o.name})" for o in item.options)
             return f"[permission {item.request_id}] {item.tool_name or ''} {item.title or ''}: {options}"
@@ -734,9 +750,33 @@ def _permission_line(item: PermissionRequest | PermissionDecision) -> str:
             return f"[permission {item.request_id}] answered in the terminal"
         case PermissionDecision():
             by = f"plugin {item.plugin}" if item.plugin else item.by
-            picked = item.option_id or "cancelled"
+            if item.answers:
+                picked = "; ".join(f"{key} = {answer.joined()}" for key, answer in item.answers.items())
+            else:
+                picked = item.option_id or "cancelled"
             text = f": {item.text}" if item.text else ""
             return f"[permission {item.request_id}] {picked} by {by}{text}"
+
+
+def form_answers(request: PermissionRequest, given: list[str]) -> dict[str, QuestionAnswer]:
+    """`aid answer --answer N=VALUE` as a form's answers. N is the question's number or its text; a VALUE naming
+    one of its options is a pick, anything else your own words. Repeat N for more picks."""
+    questions = request.questions or []
+    picks: dict[str, list[str]] = {}
+    words: dict[str, list[str]] = {}
+    for each in given:
+        key, sep, value = each.partition("=")
+        if not sep or not value:
+            raise SystemExit(f"aid answer: {each!r} is not N=VALUE")
+        question = next((q for q in questions if q.question == key), None)
+        if question is None and key.isdigit() and 0 < int(key) <= len(questions):
+            question = questions[int(key) - 1]
+        if question is None:
+            raise SystemExit(f"aid answer: the request asks no question {key!r}")
+        picks.setdefault(question.question, [])
+        words.setdefault(question.question, [])
+        (picks if value in {o.label for o in question.options} else words)[question.question].append(value)
+    return {key: QuestionAnswer(picks=picks[key], text=", ".join(words[key]) or None) for key in picks}
 
 
 async def _client_command(args: argparse.Namespace) -> None:
@@ -822,7 +862,15 @@ async def _client_command(args: argparse.Namespace) -> None:
             case "cancel":
                 await client.session(args.name).cancel()
             case "answer":
-                await client.session(args.name).answer(args.request, args.option, args.text)
+                session = client.session(args.name)
+                if not args.answer:
+                    await session.answer(args.request, args.option, args.text)
+                elif pending := next(
+                    (p for p in (await session.status()).permissions if p.request_id == args.request), None
+                ):
+                    await session.answer(args.request, None, answers=form_answers(pending, args.answer))
+                else:
+                    raise SystemExit(f"aid answer: {args.name} waits on no permission request {args.request}")
             case "cd":
                 session = client.session(args.name)
                 if args.approve or args.decline:

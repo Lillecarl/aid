@@ -291,8 +291,22 @@
     },
     "AnswerPermission": {
       "additionalProperties": false,
-      "description": "A person's answer to a pending PermissionRequest: one of its options, or None to cancel it. `text`\nis the person's own words: with an option, alongside the pick; alone, the whole answer, which only a\nsession whose agent reads answer text (the `ask_user` tool) takes.",
+      "description": "A person's answer to a pending PermissionRequest: one of its options, or None to cancel it. `text`\nis the person's own words: with an option, alongside the pick; alone, the whole answer, which only a\nsession whose agent reads answer text (the `ask_user` tool) takes. A form (`PermissionRequest.questions`)\ntakes `answers` with no option instead.",
       "properties": {
+        "answers": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/QuestionAnswer-Input"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "id": {
           "type": "string"
         },
@@ -2279,6 +2293,20 @@
     "PermissionDecision": {
       "additionalProperties": false,
       "properties": {
+        "answers": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/QuestionAnswer-Output"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "by": {
           "$ref": "#/$defs/PermissionDecider"
         },
@@ -2339,6 +2367,7 @@
         "request_id",
         "option_id",
         "text",
+        "answers",
         "by",
         "plugin",
         "supervisor"
@@ -2360,7 +2389,7 @@
     },
     "PermissionRequest": {
       "additionalProperties": false,
-      "description": "The agent asks before a tool call, and waits for a PermissionDecision. A session whose permission mode is\n`ask` waits for a person to answer it (`AnswerPermission`). A question from the `ask_user` tool is the\nsame shape: `tool_name` is the tool, `title` the question, `options` its alternatives (possibly none).",
+      "description": "The agent asks before a tool call, and waits for a PermissionDecision. A session whose permission mode is\n`ask` waits for a person to answer it (`AnswerPermission`). A question from the `ask_user` tool is the\nsame shape: `tool_name` is the tool, `title` the question, `options` its alternatives (possibly none).\nA form (`questions`) offers no options: it is answered by `answers`, or cancelled.",
       "properties": {
         "input": {
           "$ref": "#/$defs/JsonValue",
@@ -2393,6 +2422,20 @@
             "$ref": "#/$defs/PermissionChoice"
           },
           "type": "array"
+        },
+        "questions": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Question"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "request_id": {
           "type": "string"
@@ -2437,7 +2480,8 @@
         "kind",
         "input",
         "options",
-        "mode"
+        "mode",
+        "questions"
       ],
       "title": "PermissionRequest",
       "type": "object"
@@ -2735,6 +2779,126 @@
         "problem"
       ],
       "title": "ProviderModels",
+      "type": "object"
+    },
+    "Question": {
+      "additionalProperties": false,
+      "description": "One question of a form an agent asks (Claude's AskUserQuestion).",
+      "properties": {
+        "header": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "multi_select": {
+          "default": false,
+          "type": "boolean"
+        },
+        "options": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "header",
+        "options",
+        "multi_select"
+      ],
+      "title": "Question",
+      "type": "object"
+    },
+    "QuestionAnswer-Input": {
+      "additionalProperties": false,
+      "description": "One question's answer: option labels picked, the answerer's own words, or both.",
+      "properties": {
+        "picks": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "QuestionAnswer",
+      "type": "object"
+    },
+    "QuestionAnswer-Output": {
+      "additionalProperties": false,
+      "description": "One question's answer: option labels picked, the answerer's own words, or both.",
+      "properties": {
+        "picks": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "picks",
+        "text"
+      ],
+      "title": "QuestionAnswer",
+      "type": "object"
+    },
+    "QuestionOption": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "description"
+      ],
+      "title": "QuestionOption",
       "type": "object"
     },
     "QueuedMessage": {

@@ -18,8 +18,10 @@ from aid.protocol import (
     Lifecycle,
     MessageEntry,
     Output,
+    PermissionDecision,
     Prompt,
     PromptEntry,
+    QuestionAnswer,
     QueuedMessage,
     SessionStatus,
     Started,
@@ -32,7 +34,7 @@ from aid.protocol import (
 )
 from aid.spec import ClaudeSdkSpec, McpHttp, PermissionMode
 from tests.conftest import acp_spec, py_spec
-from tests.test_claude_sdk import FAKE_CLAUDE
+from tests.test_claude_sdk import FAKE_CLAUDE, QUESTION_LINE
 from tests.test_coding import plan
 
 if TYPE_CHECKING:
@@ -260,6 +262,39 @@ async def test_a_turn_claude_starts_asks_a_person(daemon: Paths, tmp_path: Path)
             await idle_after(session, "woken")
     assert status.busy
     assert '"behavior": "allow"' in (tmp_path / "stdin.log").read_text()
+
+
+async def test_a_person_answers_claudes_questions_through_aid(daemon: Paths, tmp_path: Path) -> None:
+    """A form reaches the session's pending permissions; the daemon refuses what does not fit it, and the
+    answers reach Claude and the history."""
+    spec = woke_spec(tmp_path, permission=PermissionMode.ASK, FAKE_CLAUDE_MODE="ask", FAKE_ASK_LINE=QUESTION_LINE)
+    answers = {"Which pets?": QuestionAnswer(picks=["Cat", "Dog"])}
+    refused: list[str] = []
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            session = await client.create("sdk", spec)
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(session.run, "ask me")
+                [pending] = (await asking(session)).permissions
+                for option, text, wrong in [
+                    ("allow", None, None),
+                    (None, "blue", None),
+                    (None, None, {"Which colour?": QuestionAnswer(picks=["Green"])}),
+                    (None, "blue", answers),
+                ]:
+                    with pytest.raises(AidError) as caught:
+                        await session.answer(pending.request_id, option, text, wrong)
+                    refused.append(caught.value.code)
+                await session.answer(pending.request_id, None, answers=answers)
+                with pytest.raises(AidError) as again:
+                    await session.answer(pending.request_id, None, answers=answers)
+                assert again.value.code == "no_pending"
+                assert [q.question for q in pending.questions or []] == ["Which colour?", "Which pets?"]
+            items = await idle_after(session, "done")
+    assert refused == ["no_option", "no_text", "bad_answers", "bad_answers"]
+    [decision] = [item for item in items if isinstance(item, PermissionDecision)]
+    assert decision.answers == answers
+    assert '"Which pets?": "Cat, Dog"' in (tmp_path / "stdin.log").read_text()
 
 
 async def test_a_message_steers_into_a_turn_claude_started(daemon: Paths, tmp_path: Path) -> None:

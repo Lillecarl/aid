@@ -39,6 +39,8 @@ from aid.protocol import (
     PermissionDecider,
     PermissionDecision,
     PermissionRequest,
+    Question,
+    QuestionOption,
     RemoteControl,
     SessionTool,
     Started,
@@ -55,7 +57,11 @@ if TYPE_CHECKING:
     from anyio.abc import Process, TaskGroup
 
     from aid.backends.base import Emit, Waker
+    from aid.protocol import AnswerPermission
     from aid.spec import ClaudeSdkSpec
+
+    Respond = Callable[[str, dict[str, JsonValue]], Awaitable[None]]
+    """Answer a control request by its id."""
 
 log = structlog.get_logger(__name__)
 
@@ -110,6 +116,63 @@ class _ToolPrompt(_Lenient):
     @property
     def title(self) -> str | None:
         return self.action_description or self.description or self.display_name
+
+
+ASK_USER_QUESTION: Final = "AskUserQuestion"
+
+
+class _ClaudeOption(_Lenient):
+    label: str
+    description: str | None = None
+
+
+class _ClaudeQuestion(_Lenient):
+    question: str
+    header: str | None = None
+    options: list[_ClaudeOption] = []
+    multi_select: bool = Field(default=False, alias="multiSelect")
+
+
+class _ClaudeQuestions(_Lenient):
+    questions: list[_ClaudeQuestion]
+
+
+def _questions(tool_input: JsonValue) -> list[Question]:
+    """AskUserQuestion's input as aid's form; empty when it is not shaped as measured (2.1.346), which then asks
+    as any other tool does."""
+    try:
+        parsed = _ClaudeQuestions.model_validate(tool_input)
+    except ValidationError:
+        return []
+    return [
+        Question(
+            question=q.question,
+            header=q.header,
+            options=[QuestionOption(label=o.label, description=o.description) for o in q.options],
+            multi_select=q.multi_select,
+        )
+        for q in parsed.questions
+    ]
+
+
+def _deny(message: str) -> dict[str, JsonValue]:
+    return {"behavior": "deny", "message": message}
+
+
+def _unanswered(mode: PermissionMode, by: PermissionDecider) -> str:
+    """What Claude reads when its questions go unanswered."""
+    match by:
+        case PermissionDecider.POLICY if mode is PermissionMode.DENY:
+            why = "This session declines questions"
+        case PermissionDecider.POLICY:
+            why = "No one is watching to answer"
+        case PermissionDecider.TIMEOUT:
+            why = "Nobody answered in time"
+        case PermissionDecider.SUPERVISOR:
+            why = "The supervisor declined to answer"
+        case _:
+            why = "The person declined to answer"
+    return f"{why}; proceed with your best judgment."
 
 
 class _RemoteUrls(_Lenient):
@@ -518,6 +581,7 @@ class ClaudeSdkBackend:
         sink.lined = True
         sink.began.set()
         held, self._held = self._held, []
+        reason: str | None = None
         try:
             for each in [*held, message]:
                 reason = await self._handle_line(each, sink)
@@ -576,15 +640,8 @@ class ClaudeSdkBackend:
                     process.kill()
             await process.aclose()
 
-    def answer_permission(
-        self,
-        request_id: str,
-        option_id: str | None,
-        plugin: str | None = None,
-        text: str | None = None,
-        supervisor: str | None = None,
-    ) -> bool:
-        return self._waits.answer(request_id, option_id, plugin, text, supervisor)
+    def answer_permission(self, answer: AnswerPermission) -> bool:
+        return self._waits.answer(answer)
 
     async def _handle_line(self, message: _SdkLine, sink: _Sink) -> str | None:
         """Handle one NDJSON line of `sink`'s turn; returns a new stop reason for a result line, else None."""
@@ -592,10 +649,7 @@ class ClaudeSdkBackend:
             raise RuntimeError("a turn's line before its reader took it")
         emit, chunks, claude = sink.emit, sink.chunks, sink.claude
 
-        async def respond(request_id: str, allow: bool) -> None:
-            behavior: dict[str, JsonValue] = (
-                {"behavior": "allow"} if allow else {"behavior": "deny", "message": "Refused in aid."}
-            )
+        async def respond(request_id: str, behavior: dict[str, JsonValue]) -> None:
             await claude.send(
                 {
                     "type": "control_response",
@@ -647,7 +701,12 @@ class ClaudeSdkBackend:
                 return None
             case "control_request":
                 if message.request is not None and message.request.subtype == "can_use_tool":
-                    await self._answer_tool(message.request_id, message.request, emit, respond)
+                    if message.request.tool_name == ASK_USER_QUESTION and (
+                        questions := _questions(message.request.input)
+                    ):
+                        await self._ask_questions(message.request_id, message.request, questions, emit, respond)
+                    else:
+                        await self._answer_tool(message.request_id, message.request, emit, respond)
                 return None
             case "command_lifecycle":
                 if message.command_uuid in claude.commands:
@@ -672,7 +731,7 @@ class ClaudeSdkBackend:
         request_id: str,
         request: _ToolPrompt,
         emit: Emit,
-        respond: Callable[[str, bool], Awaitable[None]],
+        respond: Respond,
     ) -> None:
         """Answer one `can_use_tool` prompt: policy at once, ask waits, then reply over stdin as control_response.
 
@@ -714,9 +773,49 @@ class ClaudeSdkBackend:
         if decision.by is PermissionDecider.CANCEL:
             return
         if request_id:
-            await respond(request_id, decision.option_id == "allow")
+            await respond(
+                request_id, {"behavior": "allow"} if decision.option_id == "allow" else _deny("Refused in aid.")
+            )
         else:
             log.warning("sdk_permission_without_request_id", tool=permission.tool_name)
+
+    async def _ask_questions(
+        self,
+        request_id: str,
+        request: _ToolPrompt,
+        questions: list[Question],
+        emit: Emit,
+        respond: Respond,
+    ) -> None:
+        """Claude's AskUserQuestion as a form a person answers. Answers go back as `updatedInput.answers`, by
+        question text, a multi-select's picks joined by ", " (Claude reads the string as given, measured 2.1.346);
+        everything else is a deny whose message Claude reads."""
+        mode = self._spec.tool_permissions.get(ASK_USER_QUESTION, self._spec.permission)
+        permission = PermissionRequest(
+            request_id=uuid.uuid4().hex,
+            tool_call_id=request.tool_use_id,
+            tool_name=ASK_USER_QUESTION,
+            title=questions[0].question if len(questions) == 1 else f"{len(questions)} questions",
+            input=request.input,
+            options=[],
+            mode=mode,
+            questions=questions,
+        )
+        await emit(permission)
+        decision = PermissionDecision(request_id=permission.request_id, option_id=None, by=PermissionDecider.POLICY)
+        if mode.waits:
+            decision = decision.model_copy(update={"by": PermissionDecider.TIMEOUT})
+            with anyio.move_on_after(self._spec.permission_timeout):
+                decision = await self._waits.wait(permission)
+        await emit(decision)
+        if decision.by is PermissionDecider.CANCEL or not request_id:
+            return
+        if decision.answers:
+            updated = dict(request.input) if isinstance(request.input, dict) else {}
+            updated["answers"] = {key: answer.joined() for key, answer in decision.answers.items()}
+            await respond(request_id, {"behavior": "allow", "updatedInput": updated})
+            return
+        await respond(request_id, _deny(_unanswered(mode, decision.by)))
 
     async def _handle_remote_response(self, response: _ControlAnswer, emit: Emit) -> None:
         """The bridge's answer to this turn's Remote Control enable: emit its URLs, or log why not.
