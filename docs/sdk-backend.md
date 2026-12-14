@@ -156,6 +156,35 @@ context and models still come. An interrupted turn's `error_during_execution`
 killed before its `result` shows its spend in the next turn's. Context is the last request: input, cache reads and
 writes, output; size is the main model's `contextWindow`.
 
+## Plugin UI (not used; aid#89)
+
+Measured 2026-12-14 on 2.1.346, Haiku. aid does not use any of this yet.
+
+- Claude Code plugins ("mods") load under `-p`: `system init` lists them in
+  `plugins`. Their hooks, tools and commands run. Drawn UI goes nowhere
+  unless a surface attaches.
+- Plugin types (`$.ui.*`, in a plugin's `types/claude-code/index.d.ts`): the
+  surfaces are `terminal` (Ink) and the remote `desktop`, `mobile`, `vscode`.
+  A remote surface asks for renders over the wire. Without one, `$.ui.log`
+  arrives as `ui_log`, and toasts and the status bar arrive as text.
+  `$.ui.ask` rejects under `-p`.
+- Attach: `control_request` `{"subtype":"ui_attach","surface":"desktop",
+  "client_id":"…","viewport":{"columns":120,"rows":40,"isFullscreen":true}}`
+  answers success `{"surfaces":["desktop"]}`. Optional `draws` (elements the
+  client draws: Input, Select, Progress) and `answers` (`ui_copy`, `ui_view`,
+  `ui_prompt_read`, `ui_prompt_fill`, `ui_prompt_paint`, `ui_prompt_suggest`,
+  `ui_read_selection`). A wrong key (`clientId`) fails with an error naming
+  the shape.
+- Then Claude sends `system ui_panes` lines: `panes` (id, title, plugin),
+  `shown_id`, `focused_id`, `focus_requested_id`. dynamcp's `usertee` pane
+  appeared after the model ran `echo hello | usertee`.
+- Not measured: how a surface asks for a pane's render tree (Box, Text,
+  Button, Input, Select, Svg, Link, Code, Markdown, Progress, …), how it sends
+  input back, and how updates arrive.
+
+The protocol is internal to Anthropic's apps; aid would attach posing as
+`desktop`. Probe: the session scratchpad's `ui_probe.py`, not kept.
+
 ## Resume and abort
 
 - `--resume <session-id>` continues the on-disk transcript
@@ -173,4 +202,5 @@ writes, output; size is the main model's `contextWindow`.
 
 - `say hi` on Opus 5.5: $0.18. `run echo hi` + RC enable on Haiku: $0.006.
 - aid#83 usage probes on Haiku, five runs: about $0.15.
+- Plugin UI probes (aid#89) on Haiku, two runs: $0.08.
   Spike discipline: Haiku, microscopic prompts, batch questions per run.
