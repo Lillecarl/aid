@@ -113,6 +113,28 @@ aid ALLOW runs bypassPermissions, ASK runs default (prompts surface as
 (`tool_name`, `action_description`, `tool_use_id`, `request_id`, `input`)
 were read in structuredIO.ts, not yet captured live.
 
+### Changes on a running process (aid#85, 2.1.346, Haiku)
+
+Each `control_request` below answered `success` between turns, and the next
+turn's `system init` showed the change.
+
+- `{"subtype":"set_model","model":M}` answers `{"model":M}`. The next turn
+  runs on M; `modelUsage` keeps the earlier model's totals beside it.
+- `{"subtype":"set_permission_mode","mode":"plan"}` answers `{"mode":"plan"}`;
+  `init` reports `permissionMode: plan`. In plan mode Haiku wrote its plan to
+  `~/.claude/plans/` and asked `ExitPlanMode` through `can_use_tool` before it
+  ran Bash (aid#87).
+- `{"subtype":"apply_flag_settings","settings":{"permissions":{...}}}` sets
+  allow, ask and deny rules live. An allowed `touch` stopped asking; an `ask`
+  rule made `echo` ask; a deny rule refuses the call ("Permission to use Bash
+  has been denied."), but the tool stays in the model's list, unlike
+  `--disallowedTools`.
+- Each apply replaces the previous apply's `permissions` whole: an apply naming
+  only `ask` dropped the earlier apply's `allow`. It does not replace what
+  `--settings` set at startup: a startup allow survived such an apply. So a
+  rule given in argv cannot be taken back live.
+- Default mode runs a read-only command (`echo`) with no `can_use_tool`.
+
 ## Questions (AskUserQuestion)
 
 Measured on 2.1.346 with Haiku (aid#82):
@@ -209,5 +231,6 @@ The protocol is internal to Anthropic's apps; aid would attach posing as
 - `say hi` on Opus 5.5: $0.18. `run echo hi` + RC enable on Haiku: $0.006.
 - aid#83 usage probes on Haiku, five runs: about $0.15.
 - Plugin UI probes (aid#89) on Haiku, two runs: $0.08.
+- Live control probes (aid#85) on Haiku, three runs: about $0.15.
 - Attachment probes (aid#84) on Haiku: a raw run of two turns, $0.05; aid's backend, two turns, about $0.05.
   Spike discipline: Haiku, microscopic prompts, batch questions per run.
