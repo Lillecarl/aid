@@ -48,10 +48,9 @@ AID_TOOLS_RULE: Final = f"mcp__{BUILTIN_MCP_SERVER}"
 AID_TOOL_PREFIX: Final = f"{AID_TOOLS_RULE}__"
 
 
-def claude_rules(modes: Mapping[str, PermissionMode], *, aid_tools: bool) -> tuple[list[str], list[str], list[str]]:
-    """Tool modes as Claude Code's permission rules: allowed (aid's own tools first, with `aid_tools`), denied,
-    asked."""
-    allowed = [*([AID_TOOLS_RULE] if aid_tools else []), *(t for t, m in modes.items() if m is PermissionMode.ALLOW)]
+def claude_rules(modes: Mapping[str, PermissionMode]) -> tuple[list[str], list[str], list[str]]:
+    """Tool modes as Claude Code's permission rules: allowed, denied, asked."""
+    allowed = [t for t, m in modes.items() if m is PermissionMode.ALLOW]
     denied = [t for t, m in modes.items() if m is PermissionMode.DENY]
     # Claude must ask for every waiting mode: aid hears only what Claude asks, and routes it from there.
     asked = [t for t, m in modes.items() if m.waits]

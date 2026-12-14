@@ -689,9 +689,10 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   asks); the daemon keeps them in `tools.json` and shows `SessionStatus.tools` with the spec's modes.
   `SetPermissions` (control, page, `aid permissions`, plugin `permissions`; never agents) writes the spec under
   `spec_lock`, then the running worker applies it to its next permit. claude-sdk: `ClaudeSdkSpec.tool_permissions`
-  become Claude Code's own rules per prompt (allow `--allowedTools`, deny `--disallowedTools`, which drops the tool
-  from the model's list, ask a `permissions.ask` setting), an unset tool follows Claude's defaults (`ToolMode.mode`
-  None), and what Claude asks comes as `can_use_tool` only with `--permission-prompt-tool stdio` (2.1.310).
+  become Claude Code's own rules per prompt: deny as `--disallowedTools` (drops the tool from the model's list; a
+  change restarts the process), allow and ask as `live_rules` sent by `apply_flag_settings` before the turn's user
+  line, no restart (#85; refused → `sdk_failed`, unsent; a rule in argv cannot be taken back live, so none goes
+  there). An unset tool follows Claude's defaults (`ToolMode.mode` None), and what Claude asks comes as `can_use_tool` only with `--permission-prompt-tool stdio` (2.1.310).
   AskUserQuestion (#82) is a form: `PermissionRequest.questions`, no options, answered by `AnswerPermission.answers`
   (question text → `QuestionAnswer` picks + words; `answers_problem` checks it in daemon and worker; page form,
   `aid answer --answer N=VALUE`, supervisor `answers`) → allow + `updatedInput.answers`; else a deny saying why

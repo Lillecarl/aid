@@ -85,6 +85,25 @@ QUESTION_LINE: Final = json.dumps(
 
 FAKE_CLAUDE = """\
 #!/bin/sh
+# apply_flag_settings, answered whenever it comes as claude 2.1.346 answers it; every other line reaches the modes.
+if [ -z "$FAKE_FILTERED" ]; then
+  fifo="$FAKE_CLAUDE_STDIN.$$.fifo"; mkfifo "$fifo"
+  exec 3>&1 4<&0  # 4: sh gives a background list /dev/null as stdin unless it names one
+  (
+    while IFS= read -r line; do
+      case "$line" in
+        *'"apply_flag_settings"'*)
+          echo "$line" >> "$FAKE_CLAUDE_STDIN"
+          id=$(echo "$line" | grep -o '"request_id": *"[^"]*"' | cut -d'"' -f4)
+          echo '{"type":"control_response","response":{"subtype":"'"${FAKE_APPLY:-success}"'","request_id":"'$id'"}}' >&3 ;;
+        *) printf '%s\\n' "$line" ;;
+      esac
+    done
+  ) <&4 > "$fifo" &
+  FAKE_FILTERED=$! exec "$0" "$@" < "$fifo" 3>&- 4<&-
+fi
+trap 'kill $FAKE_FILTERED 2>/dev/null' EXIT  # it holds stdout: Claude's exit must close it
+rm -f "$FAKE_CLAUDE_STDIN".*.fifo
 echo "$@" >> "$FAKE_CLAUDE_ARGV"
 permission_line='__PERMISSION_LINE__'
 # Real claude serves turns until stdin closes; the other modes end after one, as a process that died would.
@@ -651,16 +670,27 @@ async def test_a_form_takes_only_answers_that_fit_it(tmp_path: Path, monkeypatch
     }
 
 
+def applied(stdin_log: Path) -> list[JsonValue]:
+    """The permission rules of each `apply_flag_settings` the fake read, in order."""
+    lines = [json.loads(line) for line in stdin_log.read_text().splitlines() if '"apply_flag_settings"' in line]
+    return [line["request"]["settings"]["permissions"] for line in lines]
+
+
+def nothing_emitted() -> Callable[[SessionEvent], Awaitable[None]]:
+    async def emit(event: SessionEvent) -> None:
+        return None
+
+    return emit
+
+
 async def test_tool_modes_become_claudes_own_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """allow and deny go to Claude Code as tool flags, ask as a setting; a change restarts the running process for
-    the next prompt, resumed."""
-    fake, argv_log, _ = write_fake(tmp_path, monkeypatch)
+    """deny goes to Claude Code as a flag, hiding the tool; allow and ask as live settings before the first turn. A
+    deny change restarts the running process for the next prompt, resumed, and applies the rules again."""
+    fake, argv_log, stdin_log = write_fake(tmp_path, monkeypatch)
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
     state = anyio.Path(str(tmp_path / "state"))
     await state.mkdir()
-
-    async def emit(event: SessionEvent) -> None:
-        return None
+    emit = nothing_emitted()
 
     modes = {"Edit": PermissionMode.ALLOW, "WebFetch": PermissionMode.DENY, "Read": PermissionMode.ASK}
     async with open_sdk(make_spec(tmp_path, fake, tool_permissions=modes), state) as backend:
@@ -670,16 +700,57 @@ async def test_tool_modes_become_claudes_own_rules(tmp_path: Path, monkeypatch: 
         backend.set_permissions(PermissionMode.ASK, {"Read": None, "WebFetch": PermissionMode.ALLOW})
         await backend.prompt("again", emit)
     first, second = argv_log.read_text().splitlines()
-    assert f"--allowedTools {AID_TOOLS_RULE} Edit --disallowedTools WebFetch" in first
-    assert '--settings {"permissions": {"ask": ["Read"]}}' in first
-    assert f"--allowedTools {AID_TOOLS_RULE} Edit WebFetch --verbose" in second
-    assert "--settings" not in second and "--disallowedTools" not in second
+    assert f"--allowedTools {AID_TOOLS_RULE} --disallowedTools WebFetch --verbose" in first
+    assert "--settings" not in first
+    assert f"--allowedTools {AID_TOOLS_RULE} --verbose" in second
+    assert "--disallowedTools" not in second
     assert f"--resume {FAKE_ID}" in second
+    assert applied(stdin_log) == [{"allow": ["Edit"], "ask": ["Read"]}, {"allow": ["Edit", "WebFetch"], "ask": []}]
+    # Each apply precedes its turn's user line.
+    lines = [json.loads(line) for line in stdin_log.read_text().splitlines() if line.startswith("{")]
+    kinds = [line.get("request", {}).get("subtype", line["type"]) for line in lines]
+    assert [k for k in kinds if k != "remote_control"] == ["apply_flag_settings", "user"] * 2
     assert [(t.name, t.group) for t in tools] == [
         ("Bash", "claude"),
         ("Read", "claude"),
         ("mcp__aid__send_message", "aid"),
     ]
+
+
+async def test_an_allow_or_ask_change_applies_without_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """aid#85: Claude keeps running, so its background tasks live on. A session without rules sends none."""
+    fake, argv_log, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    emit = nothing_emitted()
+    async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+        await backend.prompt("one", emit)
+        assert applied(stdin_log) == []
+        backend.set_permissions(None, {"Bash": PermissionMode.ASK, "Edit": PermissionMode.ALLOW})
+        await backend.prompt("two", emit)
+        await backend.prompt("three", emit)
+        backend.set_permissions(None, {"Bash": None})
+        await backend.prompt("four", emit)
+    assert len(argv_log.read_text().splitlines()) == 1
+    assert applied(stdin_log) == [{"allow": ["Edit"], "ask": ["Bash"]}, {"allow": ["Edit"], "ask": []}]
+
+
+async def test_refused_rules_fail_the_turn_before_it_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An ask rule Claude did not take would let the tool run unasked: the prompt fails, unsent."""
+    fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
+    monkeypatch.setenv("FAKE_APPLY", "error")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    spec = make_spec(tmp_path, fake, tool_permissions={"Bash": PermissionMode.ASK})
+    async with open_sdk(spec, state) as backend:
+        with pytest.raises(AidError) as refused:
+            await backend.prompt("run it", nothing_emitted())
+    assert refused.value.code == "sdk_failed"
+    assert '"type": "user"' not in stdin_log.read_text()
 
 
 async def test_a_tool_set_to_ask_waits_whatever_the_session_mode(

@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from aid.backends.acp import choose_permission
 from aid.backends.permissions import PermissionWaits
 from aid.env import agent_environment
-from aid.mcp import MCP_CONFIG_FILE, claude_config, claude_rules, session_servers, write_private
+from aid.mcp import AID_TOOLS_RULE, MCP_CONFIG_FILE, claude_config, claude_rules, session_servers, write_private
 from aid.protocol import (
     AidError,
     Cost,
@@ -87,6 +87,9 @@ TERMINAL_STATES: Final = frozenset({"completed", "cancelled", "discarded", "refu
 
 STOP_GRACE: Final = 5.0
 """Seconds a process has to exit on closed stdin when the session stops, before aid kills it."""
+
+CONTROL_TIMEOUT: Final = 30.0
+"""Seconds a control request aid waits on (`apply_flag_settings`) has for its answer."""
 
 SDK_OPTIONS: Final = [
     PermissionChoice(option_id="allow", name="Yes", kind="allow_once"),
@@ -330,14 +333,13 @@ def sdk_argv(spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None 
     (measured 2.1.310)."""
     # Variadic options: each goes before another option, or it would take what follows too.
     mcp = ["--mcp-config", mcp_config] if mcp_config else []
-    allowed, denied, asked = claude_rules(spec.tool_permissions, aid_tools=spec.aid_tools)
+    _, denied, _ = claude_rules(spec.tool_permissions)
     argv = [
         *spec.command,
         "-p",
         *mcp,
-        *(["--allowedTools", *allowed] if allowed else []),
+        *(["--allowedTools", AID_TOOLS_RULE] if spec.aid_tools else []),
         *(["--disallowedTools", *denied] if denied else []),
-        *(["--settings", json.dumps({"permissions": {"ask": asked}})] if asked else []),
         "--verbose",
         "--output-format",
         "stream-json",
@@ -354,6 +356,22 @@ def sdk_argv(spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None 
     elif spec.fork_from is not None:
         argv += ["--resume", spec.fork_from, "--fork-session"]
     return argv
+
+
+def live_rules(spec: ClaudeSdkSpec) -> dict[str, JsonValue]:
+    """The allow and ask rules aid applies to a running process (`apply_flag_settings`), so a change needs no
+    restart. Deny stays in argv (`--disallowedTools`), which hides the tool from the model; a live deny rule only
+    refuses the call (measured 2.1.346). A rule in argv cannot be taken back live, so these never go there."""
+    allowed, _, asked = claude_rules(spec.tool_permissions)
+    return {"allow": list[JsonValue](allowed), "ask": list[JsonValue](asked)}
+
+
+@dataclass
+class _Control:
+    """A control request aid sent, until its `control_response` comes; None when the process ended first."""
+
+    done: anyio.Event = field(default_factory=anyio.Event)
+    answer: _ControlAnswer | None = None
 
 
 @dataclass
@@ -376,6 +394,10 @@ class _Claude:
     """The running aid turn's user messages, by uuid: the last lifecycle state each reached."""
     eof: anyio.Event = field(default_factory=anyio.Event)
     """Its stdout ended: the process exited, or is about to."""
+    rules: dict[str, JsonValue] = field(default_factory=lambda: {"allow": [], "ask": []})
+    """The `live_rules` it holds: none at start."""
+    controls: dict[str, _Control] = field(default_factory=dict[str, _Control])
+    """Control requests sent through `control`, by request id, until answered."""
 
     def settled(self) -> bool:
         """Whether no user message aid wrote can start another Claude turn."""
@@ -398,6 +420,36 @@ class _Claude:
         except BaseException:
             self.commands[ident] = "unsent"
             raise
+
+    async def control(self, request: dict[str, JsonValue]) -> _ControlAnswer | None:
+        """Send a control request and wait for its answer, under `CONTROL_TIMEOUT`; None when stdout ends first."""
+        ident = uuid.uuid4().hex
+        self.controls[ident] = control = _Control()
+        try:
+            if self.eof.is_set():
+                return None
+            await self.send({"type": "control_request", "request_id": ident, "request": request})
+            with anyio.fail_after(CONTROL_TIMEOUT):
+                await control.done.wait()
+            return control.answer
+        except TimeoutError:
+            raise AidError("sdk_failed", f"claude did not answer {request.get('subtype')}") from None
+        finally:
+            self.controls.pop(ident, None)
+
+    def answered(self, response: _ControlAnswer) -> bool:
+        """Hand a `control_response` to the `control` call that waits for it; False when none does."""
+        control = self.controls.get(response.request_id or "")
+        if control is None:
+            return False
+        control.answer = response
+        control.done.set()
+        return True
+
+    def ended(self) -> None:
+        self.eof.set()
+        for control in self.controls.values():
+            control.done.set()
 
     async def send(self, message: dict[str, JsonValue]) -> None:
         if self.process.stdin is None:
@@ -642,7 +694,21 @@ class ClaudeSdkBackend:
             raise AidError("sdk_failed", f"claude exited with {code}: {tail}")
 
     async def _claude_for_turn(self) -> _Claude:
-        """The live process, or a new one resuming the session when none lives or its flags changed."""
+        """The live process holding the spec's `live_rules`, or a new one resuming the session when none lives or its
+        flags changed."""
+        claude = await self._process()
+        rules = live_rules(self._spec)
+        if claude.rules == rules:
+            return claude
+        answer = await claude.control({"subtype": "apply_flag_settings", "settings": {"permissions": rules}})
+        if answer is None:
+            return claude  # Gone: the turn's first write finds it, and the turn goes to a new process.
+        if answer.subtype != "success":
+            raise AidError("sdk_failed", f"claude refused the permission rules: {answer.response}")
+        claude.rules = rules
+        return claude
+
+    async def _process(self) -> _Claude:
         flags = sdk_argv(self._spec, resume=None, mcp_config=self._mcp_config)
         claude = self._claude
         if (
@@ -679,7 +745,7 @@ class ClaudeSdkBackend:
                 if claude is self._claude:
                     await self._route(claude, line)
         finally:
-            claude.eof.set()
+            claude.ended()
             if (sink := self._sink) is not None and sink.claude is claude:
                 sink.eof = True
                 self._finish(sink)
@@ -698,6 +764,8 @@ class ClaudeSdkBackend:
             message = _SdkLine.model_validate_json(line)
         except ValidationError:
             log.warning("sdk_malformed_line", line=line[:200])
+            return
+        if message.type == "control_response" and message.response is not None and claude.answered(message.response):
             return
         sink = self._sink
         if sink is None or sink.claude is not claude:

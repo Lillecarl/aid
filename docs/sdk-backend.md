@@ -135,6 +135,15 @@ turn's `system init` showed the change.
   rule given in argv cannot be taken back live.
 - Default mode runs a read-only command (`echo`) with no `can_use_tool`.
 
+aid's use: deny rules stay `--disallowedTools`, so the model never sees the
+tool, and a deny change restarts. Allow and ask rules go by
+`apply_flag_settings` before the turn's user line, whole each time, on a new
+process too, so their changes need no restart and Claude's background tasks
+live on. An apply sent before a process's first user line takes effect for
+that turn (measured through aid's backend on Haiku). A rule change reaches
+Claude at aid's next prompt; a turn Claude starts by itself before that runs
+under the rules it holds.
+
 ## Questions (AskUserQuestion)
 
 Measured on 2.1.346 with Haiku (aid#82):
