@@ -56,6 +56,7 @@ from aid.protocol import (
     Failure,
     FindSessions,
     GetHistory,
+    GetMcpStatus,
     GetStatus,
     GetSummary,
     HistoryEntry,
@@ -65,6 +66,7 @@ from aid.protocol import (
     ListModels,
     ListPlugins,
     ListSessions,
+    McpServers,
     MessageEntry,
     ModelListing,
     OpenWork,
@@ -72,6 +74,7 @@ from aid.protocol import (
     Prompt,
     QuestionAnswer,
     ReceiveMessages,
+    ReconnectMcp,
     RemovePlugin,
     Reply,
     Rewind,
@@ -661,6 +664,14 @@ class Session:
         """Go back to the end of `turn` (`Rewind`): the agent goes on from there; the history keeps the turns
         after it, marked."""
         await self._client.call(Rewind(session=self.name, turn=turn))
+
+    async def mcp_status(self) -> McpServers:
+        """A claude-sdk session's MCP servers as its running Claude process reports them (`GetMcpStatus`)."""
+        return McpServers.model_validate(await self._client.call(GetMcpStatus(session=self.name)))
+
+    async def reconnect_mcp(self, server: str) -> None:
+        """Have the running Claude process connect `server` again (`ReconnectMcp`)."""
+        await self._client.call(ReconnectMcp(session=self.name, server=server))
 
     async def set_supervisor(self, supervisor: str | None) -> None:
         """Change the session supervising this one (`SetSupervisor`); None ends supervision."""

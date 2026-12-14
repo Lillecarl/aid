@@ -36,6 +36,8 @@ from aid.mcp import AID_TOOLS_RULE, MCP_CONFIG_FILE, claude_config, claude_rules
 from aid.protocol import (
     AidError,
     Cost,
+    McpServers,
+    McpServerState,
     Output,
     PermissionChoice,
     PermissionDecider,
@@ -198,9 +200,25 @@ def _unanswered(mode: PermissionMode, by: PermissionDecider) -> str:
     return f"{why}; proceed with your best judgment."
 
 
-class _RemoteUrls(_Lenient):
+class _McpTool(_Lenient):
+    name: str
+
+
+class _McpServer(_Lenient):
+    """One entry of `mcp_status`; `config` is left unread: it holds commands and can hold headers."""
+
+    name: str
+    status: str = ""
+    error: str | None = None
+    tools: list[_McpTool] = Field(default_factory=list[_McpTool])
+
+
+class _ControlBody(_Lenient):
+    """What answers to aid's control requests carry: Remote Control's URLs, `mcp_status`'s servers."""
+
     session_url: str = ""
     connect_url: str = ""
+    mcpServers: list[_McpServer] | None = None
 
 
 class _ControlAnswer(_Lenient):
@@ -208,7 +226,9 @@ class _ControlAnswer(_Lenient):
 
     request_id: str | None = None
     subtype: str = ""
-    response: _RemoteUrls | str | None = None
+    """`success` or `error`."""
+    error: str = ""
+    response: _ControlBody | str | None = None
 
 
 class ModelTotals(_Lenient):
@@ -735,14 +755,18 @@ class ClaudeSdkBackend:
             if answer is None:
                 return claude
             if answer.subtype != "success":
-                raise AidError("sdk_failed", f"claude refused the model {self._spec.model!r}: {answer.response}")
+                raise AidError(
+                    "sdk_failed", f"claude refused the model {self._spec.model!r}: {answer.error or answer.response}"
+                )
             claude.model = self._spec.model
         if claude.mode != (mode := "plan" if self._spec.plan else "default"):
             answer = await claude.control({"subtype": "set_permission_mode", "mode": mode})
             if answer is None:
                 return claude
             if answer.subtype != "success":
-                raise AidError("sdk_failed", f"claude refused permission mode {mode!r}: {answer.response}")
+                raise AidError(
+                    "sdk_failed", f"claude refused permission mode {mode!r}: {answer.error or answer.response}"
+                )
             claude.mode = mode
         rules = live_rules(self._spec)
         if claude.rules != rules:
@@ -750,7 +774,7 @@ class ClaudeSdkBackend:
             if answer is None:
                 return claude
             if answer.subtype != "success":
-                raise AidError("sdk_failed", f"claude refused the permission rules: {answer.response}")
+                raise AidError("sdk_failed", f"claude refused the permission rules: {answer.error or answer.response}")
             claude.rules = rules
         return claude
 
@@ -759,6 +783,44 @@ class ClaudeSdkBackend:
 
     def set_plan(self, plan: bool) -> None:
         self._spec = self._spec.model_copy(update={"plan": plan})
+
+    def _running(self) -> _Claude | None:
+        claude = self._claude
+        if claude is None or claude.process.returncode is not None or claude.eof.is_set():
+            return None
+        return claude
+
+    async def mcp_status(self) -> McpServers:
+        """Claude answers mid-turn too (measured 2.1.346, during a 20 s Bash call)."""
+        if (claude := self._running()) is None:
+            return McpServers(running=False)
+        answer = await claude.control({"subtype": "mcp_status"})
+        if answer is None:
+            return McpServers(running=False)
+        body = answer.response
+        if answer.subtype != "success" or not isinstance(body, _ControlBody) or body.mcpServers is None:
+            raise AidError("mcp_failed", f"claude did not report its MCP servers: {answer.error or body}")
+        return McpServers(
+            running=True,
+            servers=[
+                McpServerState(
+                    name=server.name,
+                    status=server.status,
+                    error=server.error,
+                    tools=[tool.name for tool in server.tools],
+                )
+                for server in body.mcpServers
+            ],
+        )
+
+    async def mcp_reconnect(self, server: str) -> None:
+        if (claude := self._running()) is None:
+            raise AidError("not_running", "no Claude process runs; its MCP servers connect at the next turn")
+        answer = await claude.control({"subtype": "mcp_reconnect", "serverName": server})
+        if answer is None:
+            raise AidError("not_running", "the Claude process ended before it answered")
+        if answer.subtype != "success":
+            raise AidError("mcp_failed", f"claude could not reconnect {server!r}: {answer.error or answer.response}")
 
     async def rewind(self, anchor: str) -> None:
         """Go on from `anchor` (an earlier turn's `Output.anchor`) at the next turn: the running process ends, and
@@ -1151,7 +1213,7 @@ class ClaudeSdkBackend:
             return
         self._rc_id = None
         urls = response.response
-        if not isinstance(urls, _RemoteUrls) or not urls.session_url:
+        if not isinstance(urls, _ControlBody) or not urls.session_url:
             log.warning("sdk_remote_failed", detail=str(urls)[:200])
             return
         await emit(RemoteControl(session_url=urls.session_url, connect_url=urls.connect_url))

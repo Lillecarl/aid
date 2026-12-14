@@ -710,7 +710,12 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   `manage`; never agents; `Lifecycle(planning)`, `SessionStatus.plan`): `set_permission_mode` before a turn's user
   line while `_Claude.mode` differs (None after an approved plan: Claude left plan mode itself); `ExitPlanMode` →
   `PermissionRequest.plan` card (`PLAN_OPTIONS`) that waits even under `allow` unless `tool_permissions` names it;
-  refused → deny carrying the person's `text`, Claude keeps planning. Its tools come from each
+  refused → deny carrying the person's `text`, Claude keeps planning. MCP (#88, `McpBackend`): `GetMcpStatus` (op
+  `mcp_status`, plugin `read`) and `ReconnectMcp` (op `mcp_reconnect`, plugin `manage`; page Status tab, `aid mcp`)
+  go to the worker as a task; claude-sdk asks only a running process (else `McpServers(running=False)`, never
+  starts one) and keeps name/status/error/tool names, never `config` (commands, headers); refused → `mcp_failed`.
+  Leftover processes (`&`/`setsid`/`nohup` children outlive Claude) are measured, not cleaned (User 2026-12-14;
+  `docs/sdk-backend.md`). Its tools come from each
   prompt's `system init`; the worker sends `ToolsReported` before the prompt's reply when
   they change. ACP lists no tools: the daemon learns each name from a `PermissionRequest`
   (`_learn_tool`, `tool_group` in spec.py, no `acp` import in the daemon) and `AcpSpec.mode_for` answers it,

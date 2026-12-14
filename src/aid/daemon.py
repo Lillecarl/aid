@@ -53,6 +53,7 @@ from aid.protocol import (
     FindSessions,
     GetHistory,
     GetLive,
+    GetMcpStatus,
     GetSpec,
     GetStatus,
     GetSummary,
@@ -66,6 +67,7 @@ from aid.protocol import (
     ListSessions,
     Live,
     LiveChunk,
+    McpServers,
     MessageEntry,
     MessageHook,
     Note,
@@ -79,6 +81,7 @@ from aid.protocol import (
     Prompt,
     PublishSupervision,
     ReceiveMessages,
+    ReconnectMcp,
     ReleaseModelSlot,
     RemovePlugin,
     RequestDirectory,
@@ -972,6 +975,17 @@ class Daemon:
             case Rewind():
                 await self._rewind(self._session(request.session), request)
                 return Done(id=request.id)
+            case GetMcpStatus() | ReconnectMcp():
+                session = self._session(request.session)
+                if not isinstance(session.spec, ClaudeSdkSpec):
+                    raise AidError("unsupported", f"{session.name!r} is not a claude-sdk session")
+                if not session.running:
+                    if isinstance(request, ReconnectMcp):
+                        raise AidError("not_running", f"{session.name!r} is stopped; its servers connect when it runs")
+                    return Done(id=request.id, data=McpServers(running=False).model_dump(mode="json"))
+                self._routes[request.id] = _Route(client, session.name)
+                await self._send_worker(session, request)
+                return None
             case SetPlan():
                 session = self._session(request.session)
                 await self._set_plan(session, request.plan)

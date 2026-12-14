@@ -22,6 +22,7 @@ from aid.protocol import (
     HistoryItem,
     HistoryPage,
     LiveChunk,
+    McpServers,
     ModelListing,
     SessionEvent,
     SessionInfo,
@@ -48,6 +49,7 @@ class Received(BaseModel):
     stream_chunk: StreamChunk
     agent_catalog: AgentCatalog
     model_listing: ModelListing
+    mcp_servers: McpServers
     file_entry: Entry
     file_view: FileView
     dir_completions: DirCompletions

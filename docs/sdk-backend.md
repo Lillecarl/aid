@@ -208,6 +208,30 @@ context and models still come. An interrupted turn's `error_during_execution`
 killed before its `result` shows its spend in the next turn's. Context is the last request: input, cache reads and
 writes, output; size is the main model's `contextWindow`.
 
+## MCP servers (aid#88, 2.1.346, Haiku)
+
+Control requests on the running process, answered mid-turn too (during a 20 s Bash call):
+
+- `mcp_status` → `response.mcpServers`: each `name`, `status` (`connected`, `failed`, `disabled`, …), `error`
+  when failed ("Connection closed"), `serverInfo`, `config` (command and args; can hold headers), `transport`,
+  `scope`, `source`, `tools` (`name`, `annotations`). It lists servers the `claude` wrapper's own config adds,
+  `--strict-mcp-config` or not.
+- `mcp_reconnect {serverName}` → `success`, or `subtype: error` with `error` ("Connection closed").
+- `mcp_toggle {serverName, enabled}` → `success`; a disabled server reports `disabled`. aid does not send it.
+
+aid: `GetMcpStatus` (op `mcp_status`) and `ReconnectMcp` (op `mcp_reconnect`) go to the running worker; the backend
+asks the running process only, never starts one, and passes on name, status, error and tool names (`McpServers`),
+never `config`. A refused reconnect is `mcp_failed` with Claude's reason. Not built: OAuth login
+(`mcp_authenticate`), toggling.
+
+Processes Claude leaves (measured, not acted on by decision):
+
+- Stdin closed: Claude ends its background tasks and MCP servers. What a Bash call starts with `&`, `setsid` or
+  `nohup` lives on: reparented to init during the turn, each Bash call in a session of its own, so a process-group
+  kill misses it. All keep the environment, so an env mark would find them (pyrun's `terminate`).
+- Killed: those, the background tasks and some MCP servers live on.
+- tini exits with its child and its adopted orphans go back to init alive; `-g` reaches the child's group only.
+
 ## Plugin UI (not used; aid#89)
 
 Measured 2026-12-14 on 2.1.346, Haiku. aid does not use any of this yet.
@@ -283,5 +307,6 @@ first `system init`.
 - Live control probes (aid#85) on Haiku, three runs: about $0.15.
 - Rewind probes (aid#86) on Haiku: about $0.15 raw, $0.06 through aid's backend.
 - Plan mode (aid#87) through aid's backend on Haiku, two runs: about $0.30.
+- MCP and leftover-process probes (aid#88) on Haiku, six raw runs: about $0.15.
 - Attachment probes (aid#84) on Haiku: a raw run of two turns, $0.05; aid's backend, two turns, about $0.05.
   Spike discipline: Haiku, microscopic prompts, batch questions per run.

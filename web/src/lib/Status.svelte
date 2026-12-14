@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./api";
-  import type { SessionStatus, SessionSummary } from "./api";
+  import type { McpServers, SessionStatus, SessionSummary } from "./api";
   import { costLine, tokens } from "./usage";
 
   let { name }: { name: string } = $props();
@@ -9,6 +9,32 @@
   let status: SessionStatus | null = $state(null);
   let summary: SessionSummary | null = $state(null);
   let problem = $state("");
+
+  let mcp: McpServers | null = $state(null);
+  let mcpProblem = $state("");
+  let reconnecting = $state("");
+
+  async function servers(): Promise<void> {
+    try {
+      mcp = await api.mcpStatus(name);
+      mcpProblem = "";
+    } catch (e) {
+      mcpProblem = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function reconnect(server: string): Promise<void> {
+    reconnecting = server;
+    try {
+      await api.reconnectMcp(name, server);
+      mcpProblem = "";
+    } catch (e) {
+      mcpProblem = e instanceof Error ? e.message : String(e);
+    } finally {
+      reconnecting = "";
+    }
+    await servers();
+  }
 
   async function total(): Promise<void> {
     try {
@@ -27,6 +53,8 @@
         const changed = !status || status.working !== data.working || status.running !== data.running;
         status = data;
         if (changed && !data.working) void total();
+        // Claude starts its process, and with it the servers, at a turn: ask again when one ends.
+        if (changed && data.kind === "claude-sdk") void servers();
       },
       (text) => (problem = text),
     ),
@@ -73,6 +101,40 @@
     <dt>aid tools</dt>
     <dd>{status.aid_tools ? "on" : "off"}</dd>
   </dl>
+{/if}
+
+{#if status?.kind === "claude-sdk"}
+  <h3>MCP servers, as Claude has them <button data-testid="mcp-refresh" onclick={() => void servers()}>Refresh</button></h3>
+  {#if mcpProblem}<p class="problem" data-testid="mcp-problem">{mcpProblem}</p>{/if}
+  {#if mcp === null}
+    <p class="muted">Loading…</p>
+  {:else if !mcp.running}
+    <p class="muted" data-testid="mcp-not-running">Claude is not running now; its servers connect at the next turn.</p>
+  {:else}
+    <table data-testid="mcp-servers">
+      <thead><tr><th>Server</th><th>State</th><th>Tools</th><th></th></tr></thead>
+      <tbody>
+        {#each mcp.servers as server (server.name)}
+          <tr data-testid="mcp-server">
+            <td><code>{server.name}</code></td>
+            <td class:problem={server.status === "failed"}>
+              {server.status}{#if server.error}: {server.error}{/if}
+            </td>
+            <td>{server.tools.length}</td>
+            <td>
+              <button
+                data-testid="mcp-reconnect"
+                disabled={reconnecting !== ""}
+                onclick={() => void reconnect(server.name)}
+              >
+                {reconnecting === server.name ? "Reconnecting…" : "Reconnect"}
+              </button>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
 {/if}
 
 {#if summary}

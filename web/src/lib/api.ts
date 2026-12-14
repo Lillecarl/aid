@@ -13,6 +13,7 @@ import type {
   HistoryEntry,
   HistoryPage,
   LiveChunk,
+  McpServers,
   StreamChunk,
   ModelListing,
   PageReply,
@@ -397,6 +398,15 @@ export async function setPlan(name: string, plan: boolean): Promise<void> {
 /** Take a session back to the end of an earlier turn; the history keeps the turns after it, marked. */
 export async function rewind(name: string, turn: string): Promise<void> {
   await call({ op: "rewind", session: name, turn });
+}
+
+/** A claude-sdk session's MCP servers as its running Claude process reports them. */
+export const mcpStatus = async (name: string): Promise<McpServers> =>
+  (await call({ op: "mcp_status", session: name })) as McpServers;
+
+/** Have the running Claude process connect one MCP server again. */
+export async function reconnectMcp(name: string, server: string): Promise<void> {
+  await call({ op: "mcp_reconnect", session: name, server });
 }
 
 /** Change the session supervising this one; null ends supervision. */

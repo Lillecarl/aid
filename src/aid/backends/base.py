@@ -8,7 +8,7 @@ from aid.protocol import AidError
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from aid.protocol import AnswerPermission, Output, SessionEvent, SessionTool, Started
+    from aid.protocol import AnswerPermission, McpServers, Output, SessionEvent, SessionTool, Started
     from aid.spec import PermissionMode
 
 type Emit = Callable[[SessionEvent], Awaitable[None]]
@@ -88,6 +88,19 @@ class RewindBackend(Backend, Protocol):
 
     async def rewind(self, anchor: str) -> None:
         """Go on from `anchor`, that turn's `Output.anchor`, at the next turn."""
+        ...
+
+
+@runtime_checkable
+class McpBackend(Backend, Protocol):
+    """A backend whose engine reports its MCP servers and connects one again on request."""
+
+    async def mcp_status(self) -> McpServers:
+        """The servers as the engine has them now; never starts the engine to ask."""
+        ...
+
+    async def mcp_reconnect(self, server: str) -> None:
+        """Connect `server` again; `AidError` when the engine cannot."""
         ...
 
 

@@ -476,6 +476,31 @@ async def test_claudes_plan_shows_as_a_card_to_approve(page: Page, session_daemo
     assert '"behavior": "allow"' in (tmp_path / "stdin.log").read_text()
 
 
+async def test_the_status_tab_shows_claudes_mcp_servers(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
+    """#88: each server's state from the running Claude, and a Reconnect button that asks Claude."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    env = {
+        "FAKE_CLAUDE_ARGV": str(tmp_path / "argv.log"),
+        "FAKE_CLAUDE_STDIN": str(tmp_path / "stdin.log"),
+        "FAKE_CLAUDE_MODE": "persist",
+    }
+    spec = ClaudeSdkSpec(cwd=str(tmp_path), model="haiku", command=[str(fake)], env=env, aid_tools=False)
+    async with aid.connect(session_daemon) as client:
+        await (await client.create("servers", spec)).run("one")
+    await open_session(page, "servers")
+    await page.get_by_role("tab", name="Status").click()
+    rows = page.get_by_test_id("mcp-server")
+    await rows.filter(has_text="Connection closed").wait_for(timeout=TIMEOUT * 1000)
+    assert await rows.count() == 2
+    await rows.filter(has_text="broken").get_by_test_id("mcp-reconnect").click()
+    with anyio.fail_after(TIMEOUT):
+        while '"mcp_reconnect"' not in (tmp_path / "stdin.log").read_text():  # noqa: ASYNC110 -- the page sends it
+            await anyio.sleep(0.05)
+    assert await page.get_by_test_id("mcp-problem").count() == 0
+
+
 async def test_a_rewind_dims_the_turns_it_leaves_behind(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
     """#86: each claude-sdk turn end offers "Rewind here"; after one, the later turns stay in the log, dimmed."""
     fake = tmp_path / "claude"

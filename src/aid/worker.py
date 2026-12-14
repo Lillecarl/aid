@@ -23,6 +23,7 @@ import zmq.asyncio
 from aid.backends import open_backend
 from aid.backends.base import (
     CompactionBackend,
+    McpBackend,
     ModelBackend,
     PermissionBackend,
     PlanBackend,
@@ -40,12 +41,14 @@ from aid.protocol import (
     Done,
     Event,
     Failure,
+    GetMcpStatus,
     Hello,
     Lifecycle,
     Live,
     Notify,
     Observed,
     Prompt,
+    ReconnectMcp,
     Rewind,
     SetModel,
     SetPermissions,
@@ -268,6 +271,9 @@ class _Worker:
                         await self.send(Done(id=request.id))
                 case Rewind():
                     await self.send(Failure(id=request.id, code="unsupported", message="this engine cannot rewind"))
+                case GetMcpStatus() | ReconnectMcp() if isinstance(self._backend, McpBackend):
+                    # A task: Claude may take up to its control timeout, and the loop must go on reading.
+                    self._tg.start_soon(self._mcp, self._backend, request)
                 case StopSession():
                     await self._backend.cancel()
                     await self.send(Done(id=request.id))
@@ -275,6 +281,19 @@ class _Worker:
                     return
                 case _:
                     await self.send(Failure(id=request.id, code="unsupported", message=f"worker cannot {request.op}"))
+
+    async def _mcp(self, backend: McpBackend, request: GetMcpStatus | ReconnectMcp) -> None:
+        try:
+            match request:
+                case GetMcpStatus():
+                    data = (await backend.mcp_status()).model_dump(mode="json")
+                case ReconnectMcp(server=server):
+                    await backend.mcp_reconnect(server)
+                    data = None
+        except AidError as error:
+            await self.send(Failure(id=request.id, code=error.code, message=error.message))
+        else:
+            await self.send(Done(id=request.id, data=data))
 
     async def _steer(self, request: Steer) -> None:
         """Done only when the engine took the text; every refusal leaves the messages to the turn's end."""

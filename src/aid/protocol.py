@@ -451,6 +451,43 @@ class Rewind(_Request):
     """The turn's `Output.anchor`, which the daemon sets for the worker, whatever the sender put here."""
 
 
+class GetMcpStatus(_Request):
+    """A claude-sdk session's MCP servers as its running Claude process reports them (`McpServers` in `Done.data`).
+    Starts nothing: with no process running the answer says so."""
+
+    op: Literal["mcp_status"] = "mcp_status"
+    session: str
+
+
+class ReconnectMcp(_Request):
+    """Have a claude-sdk session's running Claude process connect one MCP server again; refused `mcp_failed` with
+    Claude's reason ("Connection closed")."""
+
+    op: Literal["mcp_reconnect"] = "mcp_reconnect"
+    session: str
+    server: str = Field(min_length=1)
+
+
+class McpServerState(_Message):
+    """One MCP server as the engine reports it (claude-sdk: `mcp_status`, 2.1.346). Its configuration stays out:
+    it holds commands and can hold headers."""
+
+    name: str
+    status: str
+    """Claude's word: `connected`, `failed`, `needs-auth`, `pending`, `disabled`."""
+    error: str | None = None
+    tools: list[str] = Field(default_factory=list[str])
+
+
+class McpServers(_Message):
+    """`GetMcpStatus`'s answer. Lists every server the process has, those aid never configured included (a
+    `claude` wrapper's own)."""
+
+    running: bool
+    """False: no Claude process runs now, so nothing is known; one starts with the next turn."""
+    servers: list[McpServerState] = Field(default_factory=list[McpServerState])
+
+
 class GetLive(_Request):
     """The `usertee` output the daemon still holds for a session, as a `LiveChunk`: the newest characters of the
     turn it last came in. Never recorded, so gone with the daemon."""
@@ -657,6 +694,8 @@ type Request = Annotated[
     | SetModel
     | SetPlan
     | Rewind
+    | GetMcpStatus
+    | ReconnectMcp
     | AddPlugin
     | ListPlugins
     | RemovePlugin

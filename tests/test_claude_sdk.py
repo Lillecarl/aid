@@ -23,6 +23,8 @@ from aid.mcp import AID_TOOLS_RULE, MCP_CONFIG_FILE
 from aid.protocol import (
     AidError,
     AnswerPermission,
+    McpServers,
+    McpServerState,
     Output,
     PermissionDecider,
     PermissionDecision,
@@ -69,6 +71,29 @@ QUESTIONS: Final = {
 }
 """AskUserQuestion's input as Claude Code 2.1.346 sends it; `preview` stands for a field aid does not model."""
 
+MCP_SERVERS: Final[list[JsonValue]] = [
+    {
+        "name": "fake",
+        "status": "connected",
+        "serverInfo": {"name": "fake", "version": "1"},
+        "config": {"type": "http", "url": "https://mcp.test", "headers": {"Authorization": "Bearer SECRET"}},
+        "transport": "http",
+        "scope": "dynamic",
+        "source": "dynamic",
+        "tools": [{"name": "ping", "annotations": {}}],
+    },
+    {
+        "name": "broken",
+        "status": "failed",
+        "error": "Connection closed",
+        "config": {"type": "stdio", "command": "false", "args": []},
+        "transport": "stdio",
+        "scope": "dynamic",
+        "source": "dynamic",
+    },
+]
+"""`mcp_status`'s servers as Claude Code 2.1.346 reports them; `config` can hold headers."""
+
 QUESTION_LINE: Final = json.dumps(
     {
         "type": "control_request",
@@ -94,10 +119,14 @@ if [ -z "$FAKE_FILTERED" ]; then
   (
     while IFS= read -r line; do
       case "$line" in
-        *'"apply_flag_settings"'*|*'"set_model"'*|*'"set_permission_mode"'*)
+        *'"apply_flag_settings"'*|*'"set_model"'*|*'"set_permission_mode"'*|*'"mcp_reconnect"'*)
           echo "$line" >> "$FAKE_CLAUDE_STDIN"
           id=$(echo "$line" | grep -o '"request_id": *"[^"]*"' | cut -d'"' -f4)
-          echo '{"type":"control_response","response":{"subtype":"'"${FAKE_APPLY:-success}"'","request_id":"'$id'"}}' >&3 ;;
+          err=''; [ "$FAKE_APPLY" = error ] && err=',"error":"Connection closed"'
+          echo '{"type":"control_response","response":{"subtype":"'"${FAKE_APPLY:-success}"'","request_id":"'$id'"'"$err"'}}' >&3 ;;
+        *'"mcp_status"'*)
+          id=$(echo "$line" | grep -o '"request_id": *"[^"]*"' | cut -d'"' -f4)
+          echo '{"type":"control_response","response":{"subtype":"success","request_id":"'$id'","response":{"mcpServers":[__MCP_SERVERS__]}}}' >&3 ;;
         *) printf '%s\\n' "$line" ;;
       esac
     done
@@ -325,7 +354,7 @@ case "$FAKE_CLAUDE_MODE" in
     echo '{"type":"result","subtype":"success","result":"hi there"}'
     ;;
 esac
-""".replace("__PERMISSION_LINE__", PERMISSION_LINE)
+""".replace("__PERMISSION_LINE__", PERMISSION_LINE).replace("__MCP_SERVERS__", json.dumps(MCP_SERVERS)[1:-1])
 
 
 def write_fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
@@ -1124,6 +1153,56 @@ async def test_no_steer_without_lifecycle_reports(tmp_path: Path, monkeypatch: p
     assert not taken
     assert output.stop_reason == "end_turn"
     assert "not sent" not in stdin_log.read_text()
+
+
+async def test_mcp_status_names_each_server_and_never_its_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#88: `mcp_status` on the running process; with none running nothing starts to ask."""
+    fake, argv_log, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+            assert await backend.mcp_status() == McpServers(running=False)
+            assert argv_log.read_text() == ""
+            await backend.prompt("one", nothing_emitted())
+            report = await backend.mcp_status()
+    assert report == McpServers(
+        running=True,
+        servers=[
+            McpServerState(name="fake", status="connected", tools=["ping"]),
+            McpServerState(name="broken", status="failed", error="Connection closed"),
+        ],
+    )
+    assert "SECRET" not in report.model_dump_json()
+
+
+@pytest.mark.parametrize("answer", ["success", "error"])
+async def test_a_reconnect_asks_claude_and_passes_on_its_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    fake, _, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
+    monkeypatch.setenv("FAKE_APPLY", answer)
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+            with pytest.raises(AidError) as stopped:
+                await backend.mcp_reconnect("broken")
+            assert stopped.value.code == "not_running"
+            await backend.prompt("one", nothing_emitted())
+            if answer == "success":
+                await backend.mcp_reconnect("broken")
+            else:
+                with pytest.raises(AidError) as refused:
+                    await backend.mcp_reconnect("broken")
+                assert refused.value.code == "mcp_failed"
+                assert "Connection closed" in refused.value.message
+    sent = [json.loads(line) for line in stdin_log.read_text().splitlines() if '"mcp_reconnect"' in line]
+    assert [line["request"]["serverName"] for line in sent] == ["broken"]
 
 
 async def test_one_process_serves_every_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

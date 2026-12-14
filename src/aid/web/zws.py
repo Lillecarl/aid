@@ -42,6 +42,7 @@ from aid.protocol import (
     FindSessions,
     GetHistory,
     GetLive,
+    GetMcpStatus,
     GetStatus,
     GetSummary,
     ListAgents,
@@ -50,6 +51,7 @@ from aid.protocol import (
     PersonFork,
     PersonMessage,
     Prompt,
+    ReconnectMcp,
     Rewind,
     SetHidden,
     SetModel,
@@ -108,6 +110,8 @@ type PageRequest = Annotated[
     | SetModel
     | SetPlan
     | Rewind
+    | GetMcpStatus
+    | ReconnectMcp
     | SetSandbox
     | SetSupervisor
     | SetTags

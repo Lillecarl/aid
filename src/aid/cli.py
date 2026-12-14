@@ -413,6 +413,12 @@ def _parser() -> argparse.ArgumentParser:
     rewind.add_argument("name")
     rewind.add_argument("turn", help="the turn id, as `aid history --json` shows it")
 
+    mcp = sub.add_parser(
+        "mcp", help="a claude-sdk session's MCP servers as its running Claude reports them (JSON), or reconnect one"
+    )
+    mcp.add_argument("name")
+    mcp.add_argument("--reconnect", metavar="SERVER", help="have Claude connect this server again")
+
     tag = sub.add_parser("tag", help="show a session's tags, or set and remove some")
     tag.add_argument("name")
     tag.add_argument("tags", nargs="*", metavar="KEY=VALUE", help="KEY= removes the tag; tags not named stay")
@@ -911,6 +917,12 @@ async def _client_command(args: argparse.Namespace) -> None:
                 await client.session(args.name).rewind(args.turn)
             case "plan":
                 await client.session(args.name).set_plan(args.state == "on")
+            case "mcp":
+                session = client.session(args.name)
+                if args.reconnect:
+                    await session.reconnect_mcp(args.reconnect)
+                else:
+                    print((await session.mcp_status()).model_dump_json())
             case "tag":
                 session = client.session(args.name)
                 if args.tags:

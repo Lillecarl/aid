@@ -12,9 +12,9 @@ export type HookMatch = string;
 export type McpServer = McpStdio | McpHttp | McpSse;
 /**
  * This interface was referenced by `AidProtocol`'s JSON-Schema
- * via the `definition` "McpServers".
+ * via the `definition` "McpServers-Input".
  */
-export type McpServers = McpServer[];
+export type McpServersInput = McpServer[];
 /**
  * How aid answers what an agent asks permission for: an ACP agent's requests, `aid.coding`'s commands.
  */
@@ -132,6 +132,8 @@ export type PageRequest =
   | SetModel
   | SetPlan
   | Rewind
+  | GetMcpStatus
+  | ReconnectMcp
   | SetSandbox
   | SetSupervisor
   | SetTags
@@ -168,7 +170,7 @@ export interface AcpSpec {
   hooks?: Hook[];
   inherit_env?: boolean;
   kind: "acp";
-  mcp_servers?: McpServers;
+  mcp_servers?: McpServersInput;
   parent?: string | null;
   permission?: PermissionMode;
   permission_timeout?: number;
@@ -402,7 +404,7 @@ export interface ClaudeSdkSpec {
   hooks?: Hook[];
   inherit_env?: boolean;
   kind: "claude-sdk";
-  mcp_servers?: McpServers;
+  mcp_servers?: McpServersInput;
   model: string;
   parent?: string | null;
   permission?: PermissionMode3;
@@ -850,6 +852,18 @@ export interface GetLive {
   session: string;
 }
 /**
+ * A claude-sdk session's MCP servers as its running Claude process reports them (`McpServers` in `Done.data`).
+ * Starts nothing: with no process running the answer says so.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "GetMcpStatus".
+ */
+export interface GetMcpStatus {
+  id?: string;
+  op: "mcp_status";
+  session: string;
+}
+/**
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "GetStatus".
  */
@@ -1024,6 +1038,30 @@ export interface LiveChunk {
   turn: string | null;
 }
 /**
+ * One MCP server as the engine reports it (claude-sdk: `mcp_status`, 2.1.346). Its configuration stays out:
+ * it holds commands and can hold headers.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "McpServerState".
+ */
+export interface McpServerState {
+  error: string | null;
+  name: string;
+  status: string;
+  tools: string[];
+}
+/**
+ * `GetMcpStatus`'s answer. Lists every server the process has, those aid never configured included (a
+ * `claude` wrapper's own).
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "McpServers-Output".
+ */
+export interface McpServers {
+  running: boolean;
+  servers: McpServerState[];
+}
+/**
  * USD per million tokens. A missing cache price bills those tokens as plain input.
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
@@ -1184,6 +1222,19 @@ export interface Rewind {
   turn: string;
 }
 /**
+ * Have a claude-sdk session's running Claude process connect one MCP server again; refused `mcp_failed` with
+ * Claude's reason ("Connection closed").
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "ReconnectMcp".
+ */
+export interface ReconnectMcp {
+  id?: string;
+  op: "mcp_reconnect";
+  server: string;
+  session: string;
+}
+/**
  * Change a native session's sandbox (`NativeSpec.sandbox`; None turns it off): saved in its spec, and a
  * running worker restarts under it, at once when idle, else when its turn ends. Refused when bwrap cannot run
  * the new sandbox here.
@@ -1292,6 +1343,7 @@ export interface Received {
   history_item: HistoryItem;
   history_page: HistoryPage;
   live_chunk: LiveChunk;
+  mcp_servers: McpServers;
   model_listing: ModelListing;
   page_reply: PageReply;
   session_event: SessionEvent;

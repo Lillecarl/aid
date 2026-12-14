@@ -40,7 +40,7 @@
           "type": "string"
         },
         "mcp_servers": {
-          "$ref": "#/$defs/McpServers"
+          "$ref": "#/$defs/McpServers-Input"
         },
         "parent": {
           "anyOf": [
@@ -503,7 +503,7 @@
           "type": "string"
         },
         "mcp_servers": {
-          "$ref": "#/$defs/McpServers"
+          "$ref": "#/$defs/McpServers-Input"
         },
         "model": {
           "type": "string"
@@ -1082,6 +1082,29 @@
       "title": "GetLive",
       "type": "object"
     },
+    "GetMcpStatus": {
+      "additionalProperties": false,
+      "description": "A claude-sdk session's MCP servers as its running Claude process reports them (`McpServers` in `Done.data`).\nStarts nothing: with no process running the answer says so.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "mcp_status",
+          "default": "mcp_status",
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "session"
+      ],
+      "title": "GetMcpStatus",
+      "type": "object"
+    },
     "GetStatus": {
       "additionalProperties": false,
       "properties": {
@@ -1487,11 +1510,69 @@
         }
       ]
     },
-    "McpServers": {
+    "McpServerState": {
+      "additionalProperties": false,
+      "description": "One MCP server as the engine reports it (claude-sdk: `mcp_status`, 2.1.346). Its configuration stays out:\nit holds commands and can hold headers.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "error",
+        "tools"
+      ],
+      "title": "McpServerState",
+      "type": "object"
+    },
+    "McpServers-Input": {
       "items": {
         "$ref": "#/$defs/McpServer"
       },
       "type": "array"
+    },
+    "McpServers-Output": {
+      "additionalProperties": false,
+      "description": "`GetMcpStatus`'s answer. Lists every server the process has, those aid never configured included (a\n`claude` wrapper's own).",
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "servers": {
+          "items": {
+            "$ref": "#/$defs/McpServerState"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "running",
+        "servers"
+      ],
+      "title": "McpServers",
+      "type": "object"
     },
     "McpSse": {
       "additionalProperties": false,
@@ -2173,6 +2254,8 @@
           "history": "#/$defs/GetHistory",
           "list": "#/$defs/ListSessions",
           "live": "#/$defs/GetLive",
+          "mcp_reconnect": "#/$defs/ReconnectMcp",
+          "mcp_status": "#/$defs/GetMcpStatus",
           "message": "#/$defs/PersonMessage",
           "models": "#/$defs/ListModels",
           "plan": "#/$defs/SetPlan",
@@ -2251,6 +2334,12 @@
         },
         {
           "$ref": "#/$defs/Rewind"
+        },
+        {
+          "$ref": "#/$defs/GetMcpStatus"
+        },
+        {
+          "$ref": "#/$defs/ReconnectMcp"
         },
         {
           "$ref": "#/$defs/SetSandbox"
@@ -3004,6 +3093,9 @@
         "live_chunk": {
           "$ref": "#/$defs/LiveChunk"
         },
+        "mcp_servers": {
+          "$ref": "#/$defs/McpServers-Output"
+        },
         "model_listing": {
           "$ref": "#/$defs/ModelListing"
         },
@@ -3038,12 +3130,41 @@
         "stream_chunk",
         "agent_catalog",
         "model_listing",
+        "mcp_servers",
         "file_entry",
         "file_view",
         "dir_completions",
         "page_reply"
       ],
       "title": "Received",
+      "type": "object"
+    },
+    "ReconnectMcp": {
+      "additionalProperties": false,
+      "description": "Have a claude-sdk session's running Claude process connect one MCP server again; refused `mcp_failed` with\nClaude's reason (\"Connection closed\").",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "mcp_reconnect",
+          "default": "mcp_reconnect",
+          "type": "string"
+        },
+        "server": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "session",
+        "server"
+      ],
+      "title": "ReconnectMcp",
       "type": "object"
     },
     "RemoteControl": {
