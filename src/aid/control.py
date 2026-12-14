@@ -11,11 +11,8 @@ from aid.protocol import (
     CompactSession,
     FindSessions,
     GetHistory,
-    GetPane,
-    GetScreen,
     GetStatus,
     GetSummary,
-    Hook,
     ListAgents,
     ListModels,
     ListSessions,
@@ -50,17 +47,7 @@ class AgentConnection(BaseModel):
 def authorize(request: Request, session: str) -> Request:
     """Bind an agent request to its authenticated session; administration belongs to the local control socket."""
     match request:
-        case (
-            ListSessions()
-            | FindSessions()
-            | ListAgents()
-            | ListModels()
-            | GetStatus()
-            | GetHistory()
-            | GetSummary()
-            | GetScreen()
-            | GetPane()
-        ):
+        case ListSessions() | FindSessions() | ListAgents() | ListModels() | GetStatus() | GetHistory() | GetSummary():
             return request
         case SendMessage():
             return request.model_copy(update={"sender": session, "usage": None})
@@ -70,9 +57,7 @@ def authorize(request: Request, session: str) -> Request:
             return request.model_copy(update={"session": session})
         case ReleaseModelSlot():
             return request
-        case CompactSession() | ReceiveMessages() | Hook() | RequestDirectory() | SetHidden() if (
-            request.session == session
-        ):
+        case CompactSession() | ReceiveMessages() | RequestDirectory() | SetHidden() if request.session == session:
             return request
         case _:
             raise AidError("forbidden", f"agent {session!r} may not send {request.op!r} with this authority")

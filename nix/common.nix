@@ -13,16 +13,6 @@ in
       description = "The aid package.";
     };
 
-    pymuxPackage = lib.mkOption {
-      type = lib.types.package;
-      default = aid.pymux;
-      defaultText = lib.literalExpression "(import <aid> { inherit pkgs; }).pymux";
-      description = ''
-        The pymux that starts aid's own server for claude-tty sessions. The default comes from the same pyterm
-        revision as aid's libpymux, because the wire protocol between them still moves.
-      '';
-    };
-
     extraPackages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = [ ];
@@ -183,7 +173,7 @@ in
     : The module's evaluated `services.aid` config
   */
   service = cfg: {
-    path = [ cfg.pymuxPackage ] ++ cfg.extraPackages;
+    path = cfg.extraPackages;
     environment =
       lib.optionalAttrs (cfg.pluginsPath != [ ]) {
         AID_PLUGINS_PATH = lib.concatStringsSep ":" cfg.pluginsPath;

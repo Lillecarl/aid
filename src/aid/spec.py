@@ -12,7 +12,6 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, Ty
 class AgentKind(StrEnum):
     ACP = "acp"
     NATIVE = "native"
-    CLAUDE_TTY = "claude-tty"
     CLAUDE_SDK = "claude-sdk"
 
 
@@ -368,31 +367,6 @@ class NativeSpec(_Spec):
         return self.agent or self.target or "instructions"
 
 
-class ClaudeTtySpec(_Spec):
-    """Interactive Claude Code in a pymux window: prompts are pasted in, events come from its transcript.
-
-    A person can attach to the window, and Remote Control works, which the Agent SDK behind ACP does not offer.
-    """
-
-    kind: Literal[AgentKind.CLAUDE_TTY] = AgentKind.CLAUDE_TTY
-    command: Annotated[list[str], Field(min_length=1)] = Field(default_factory=lambda: ["claude"])
-    args: list[str] = Field(default_factory=list[str])
-    inherit_env: bool = True
-    trust_cwd: bool = False
-    """Answer Claude Code's "do you trust this folder" dialog with yes. Without it, an untrusted cwd fails."""
-    pymux_socket: str | None = None
-    """The pymux server to run in. None uses one owned by aid, under its runtime directory."""
-    pymux_command: Annotated[list[str], Field(min_length=1)] = Field(default_factory=lambda: ["pymux"])
-    mcp_servers: McpServers = Field(default_factory=list[McpServer])
-    """Added to the MCP servers Claude Code finds in its own configuration."""
-    tool_permissions: dict[str, PermissionMode] = Field(default_factory=dict[str, PermissionMode])
-    """Modes by Claude Code tool name, as Claude's own rules at launch, as `ClaudeSdkSpec.tool_permissions`: Claude
-    asks an ask tool in its pane, and aid's people through the PermissionRequest hook. A change restarts Claude."""
-    fork_from: str | None = None
-    """A Claude session id this session starts as a copy of: until its own transcript exists, Claude starts with
-    `--resume ID --fork-session --session-id OWN`. What the copy carries over is not recorded again."""
-
-
 class ClaudeSdkSpec(_Spec):
     """Claude Code driven directly over NDJSON (`claude -p`), so sessions get Remote Control.
 
@@ -421,7 +395,7 @@ class ClaudeSdkSpec(_Spec):
     later ones resume its own id."""
 
 
-type AgentSpec = Annotated[AcpSpec | NativeSpec | ClaudeTtySpec | ClaudeSdkSpec, Field(discriminator="kind")]
+type AgentSpec = Annotated[AcpSpec | NativeSpec | ClaudeSdkSpec, Field(discriminator="kind")]
 
 AgentSpecAdapter: TypeAdapter[AgentSpec] = TypeAdapter(AgentSpec)
 

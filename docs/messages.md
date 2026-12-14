@@ -11,8 +11,8 @@ The checkpoint names the dispatched turn until it ends. Restart records `deliver
 The session requests attention. The daemon does not replay that batch: the agent may already have applied effects.
 Inspect the history before requesting that work again. This protocol does not promise exactly-once effects or recovery after power loss.
 
-Interactive Claude consumes messages through `ReceiveMessages`. The checkpoint advances when the daemon takes that batch for its reply.
-The channel has no acknowledgement from Claude. A lost reply does not cause automatic replay.
+A running turn can take interrupting messages. A native turn asks with `ReceiveMessages` between its steps. The checkpoint advances when the daemon takes the batch for its reply.
+A claude-sdk turn gets them pushed. The daemon claims a batch and sends the worker `Steer`. The claim stays open until the worker answers. Done finishes it. Any other answer returns the batch, which then waits for the turn's end.
 
 Existing sessions lack a checkpoint. Migration starts after their current history, because old messages may already have effects.
 Migration cannot recover their previous in-memory inbox. Messages accepted after migration use the checkpoint.

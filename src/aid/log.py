@@ -6,7 +6,7 @@ Each module logs through `structlog.get_logger(__name__)` with an event and keys
 
 never a %-formatted string. `configure_logging` installs the pipeline once per
 process: JSON rendering when `AID_LOG_JSON` is set, a console renderer otherwise.
-The pipeline sits on stdlib handlers, so third-party logs (hypercorn, watchfiles)
+The pipeline sits on stdlib handlers, so third-party logs (hypercorn)
 flow through the same formatter. Logger caching stays off: forkserver workers
 inherit the daemon's memory, and a cached logger would keep its pipeline.
 """

@@ -15,7 +15,6 @@ import pytest
 
 from aid.backends.acp import AcpBackend
 from aid.backends.claude_sdk import ClaudeSdkBackend
-from aid.backends.claude_tty import ClaudeTtyBackend
 from aid.backends.permissions import PermissionWaits
 from aid.coding import CODING, Coding, read
 from aid.protocol import AidError, AttachmentRef, Prompt, PromptEntry, ToolCall
@@ -712,7 +711,7 @@ async def test_read_hands_an_image_file_to_the_model(tmp_path: Path, keeps: bool
         assert [e.attachments for e in returned] == [[]]
 
 
-@pytest.mark.parametrize("engine", [AcpBackend, ClaudeSdkBackend, ClaudeTtyBackend])
+@pytest.mark.parametrize("engine", [AcpBackend, ClaudeSdkBackend])
 async def test_other_engines_refuse_images(engine: type[Backend]) -> None:
     session = object.__new__(engine)
     with pytest.raises(AidError) as refused:

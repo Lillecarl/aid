@@ -113,10 +113,9 @@ type PageRequest = Annotated[
     | AnswerDirectory,
     Field(discriminator="op"),
 ]
-"""What the page may ask the daemon. Not `Hook` (a claude-tty worker's), `SendMessage` (it names its sender; the page
-sends `PersonMessage`), `CallPlugin` (plugins' operator methods; the page reaches only the forks plugin's
-`person_fork`, through `PersonFork`),
-`ReceiveMessages` (it takes a session's messages), the pane requests (aid web relays the pane itself), nor the plugin
+"""What the page may ask the daemon. Not `SendMessage` (it names its sender; the page sends `PersonMessage`),
+`CallPlugin` (plugins' operator methods; the page reaches only the forks plugin's `person_fork`, through
+`PersonFork`), `ReceiveMessages` (it takes a session's messages), `Steer` (the daemon's own), nor the plugin
 registry (it grants what the page itself cannot check)."""
 
 type PageReply = Annotated[Event | Done | Failure, Field(discriminator="reply")]

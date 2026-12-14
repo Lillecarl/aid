@@ -9,8 +9,6 @@
   mkVirtualEnv,
   mkProject,
   runCommand,
-  # The pymux application, whose `bin/pymux` the claude-tty tests start servers with.
-  pymuxApp,
   # The OIDC provider the web tests log in through.
   dex,
   # The built Svelte UI, which the web tests serve.
@@ -72,7 +70,6 @@ let
       {
         nativeBuildInputs = [
           testEnv
-          pymuxApp
           dex
         ];
       }

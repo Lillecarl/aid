@@ -236,7 +236,6 @@
       "enum": [
         "acp",
         "native",
-        "claude-tty",
         "claude-sdk"
       ],
       "title": "AgentKind",
@@ -247,7 +246,6 @@
         "mapping": {
           "acp": "#/$defs/AcpSpec",
           "claude-sdk": "#/$defs/ClaudeSdkSpec",
-          "claude-tty": "#/$defs/ClaudeTtySpec",
           "native": "#/$defs/NativeSpec"
         },
         "propertyName": "kind"
@@ -258,9 +256,6 @@
         },
         {
           "$ref": "#/$defs/NativeSpec"
-        },
-        {
-          "$ref": "#/$defs/ClaudeTtySpec"
         },
         {
           "$ref": "#/$defs/ClaudeSdkSpec"
@@ -615,195 +610,6 @@
         "model"
       ],
       "title": "ClaudeSdkSpec",
-      "type": "object"
-    },
-    "ClaudeTtySpec": {
-      "additionalProperties": false,
-      "description": "Interactive Claude Code in a pymux window: prompts are pasted in, events come from its transcript.\n\nA person can attach to the window, and Remote Control works, which the Agent SDK behind ACP does not offer.",
-      "properties": {
-        "aid_tools": {
-          "default": true,
-          "type": "boolean"
-        },
-        "args": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "command": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "type": "array"
-        },
-        "cwd": {
-          "type": "string"
-        },
-        "env": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object"
-        },
-        "fork_from": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "hooks": {
-          "items": {
-            "$ref": "#/$defs/Hook"
-          },
-          "type": "array"
-        },
-        "inherit_env": {
-          "default": true,
-          "type": "boolean"
-        },
-        "kind": {
-          "const": "claude-tty",
-          "default": "claude-tty",
-          "type": "string"
-        },
-        "mcp_servers": {
-          "$ref": "#/$defs/McpServers"
-        },
-        "parent": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "pymux_command": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "type": "array"
-        },
-        "pymux_socket": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "supervisor": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "supervisor_classifier": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": "classifier"
-        },
-        "supervisor_nudge_budget": {
-          "default": 3,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "supervisor_permission_absent_timeout": {
-          "default": 60,
-          "exclusiveMinimum": 0,
-          "type": "number"
-        },
-        "supervisor_permission_timeout": {
-          "default": 300,
-          "exclusiveMinimum": 0,
-          "type": "number"
-        },
-        "tags": {
-          "patternProperties": {
-            "^[A-Za-z0-9_.:/-]{1,64}$": {
-              "maxLength": 256,
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "tool_permissions": {
-          "additionalProperties": {
-            "$ref": "#/$defs/PermissionMode"
-          },
-          "type": "object"
-        },
-        "trust_cwd": {
-          "default": false,
-          "type": "boolean"
-        },
-        "worker_ca": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "worker_command": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "worker_endpoint": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        }
-      },
-      "required": [
-        "cwd",
-        "kind"
-      ],
-      "title": "ClaudeTtySpec",
       "type": "object"
     },
     "CompactSession": {
@@ -1465,7 +1271,7 @@
     "JsonValue": {},
     "Lifecycle": {
       "additionalProperties": false,
-      "description": "Something happened to the agent's session outside a turn: interactive Claude compacted its context,\ncleared it (a new agent session follows, with a Started), or ended; or the session moved directory, or changed\nits sandbox.",
+      "description": "Something happened to the agent's session outside a turn: it compacted its context, the session moved\ndirectory, or it changed its sandbox.",
       "properties": {
         "detail": {
           "anyOf": [
@@ -3574,7 +3380,7 @@
     },
     "SetPermissions": {
       "additionalProperties": false,
-      "description": "Change a session's permission modes: `default`, the spec's `permission`, and `tools` by name (None returns a\ntool to its default); every kind but claude-tty. Saved in the spec; a running worker applies them to its next\nrequest (claude-sdk: its next prompt), while a request already waiting keeps its own.",
+      "description": "Change a session's permission modes: `default`, the spec's `permission`, and `tools` by name (None returns a\ntool to its default). Saved in the spec; a running worker applies them to its next\nrequest (claude-sdk: its next prompt), while a request already waiting keeps its own.",
       "properties": {
         "default": {
           "anyOf": [
@@ -3729,7 +3535,7 @@
     },
     "StartSession": {
       "additionalProperties": false,
-      "description": "Start a stopped session's worker without a turn; for interactive Claude, its pane. A running one is left be.",
+      "description": "Start a stopped session's worker without a turn. A running one is left be.",
       "properties": {
         "id": {
           "type": "string"
@@ -4125,7 +3931,7 @@
     },
     "Usage": {
       "additionalProperties": false,
-      "description": "Tokens a turn used, as its agent reports them; sent just before the turn's Output. None where the agent\nsays nothing.\n\nWhat \"the turn\" covers differs by agent (measured 2026-09):\n- claude-agent-acp 0.75.1: every model call of the turn, subagents included.\n- opencode 1.x: the turn's last model response only.\n- Native: the run, every request. `input_tokens` follows the provider: Chat Completions counts cache reads\n  in it, Anthropic's Messages API does not.\n- claude-tty: the main conversation's messages, each counted once; subagents write transcripts of their own,\n  which aid does not read.\n\n`context_used`/`context_size` come from the agent's own report for ACP and claude-tty. The native backend sets them\nitself: `context_size` is the session's context gauge (`max_context`, half the model window by default) and\n`context_used` is aid's rough estimate of the send view, since the engine reports no window of its own.",
+      "description": "Tokens a turn used, as its agent reports them; sent just before the turn's Output. None where the agent\nsays nothing.\n\nWhat \"the turn\" covers differs by agent (measured 2026-09):\n- claude-agent-acp 0.75.1: every model call of the turn, subagents included.\n- opencode 1.x: the turn's last model response only.\n- Native: the run, every request. `input_tokens` follows the provider: Chat Completions counts cache reads\n  in it, Anthropic's Messages API does not.\n\n`context_used`/`context_size` come from the agent's own report for ACP. The native backend sets them\nitself: `context_size` is the session's context gauge (`max_context`, half the model window by default) and\n`context_used` is aid's rough estimate of the send view, since the engine reports no window of its own.",
       "properties": {
         "agent": {
           "anyOf": [

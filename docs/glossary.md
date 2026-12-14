@@ -7,7 +7,7 @@ two things here; it no longer does.
 
 - **Daemon** — the long-lived aid process. Owns session state; routes clients, workers and plugins.
 - **Worker** — one process per session, forked per launch. Runs the agent backend (ACP, native,
-  claude-tty) and dies with the session.
+  claude-sdk) and dies with the session.
 - **Session** — a named, persistent agent conversation: history, status, working directory, store.
 - **Spawn** — creating (or restarting) the worker subprocess. Process mechanics only; says nothing about
   what the agent hears.
@@ -23,8 +23,8 @@ two things here; it no longer does.
 
 ## Waking, in two senses that must not mix
 
-- **Wake turn** — a daemon-started turn with no client (ACP and native get one after the running
-  turn; interactive Claude gets a channel event instead). Turn mechanics.
+- **Wake turn** — a daemon-started turn with no client (every kind gets one after the running
+  turn; native and claude-sdk turns also take interrupting messages while they run). Turn mechanics.
 - **Notify** — the worker→daemon message (`Notify`, wire `notify`): a fired monitor's task id plus the
   report text for the agent. This is what "a background task wakes" means.
 - **Notification** — the event plus its payload, carried by `Notify`. Creates no turn by itself.

@@ -22,9 +22,9 @@ from aid.cli import (
 from aid.launcher import PRELOAD
 from aid.protocol import Cost, HistoryEntry, QueryResult, SessionInfo, ToolCall, Usage
 from aid.spec import (
+    AcpSpec,
     AgentKind,
     ClaudeSdkSpec,
-    ClaudeTtySpec,
     McpHttp,
     McpStdio,
     NativeSpec,
@@ -204,11 +204,11 @@ def test_new_py_worker_command_names_a_program() -> None:
 def test_mcp_config_files(tmp_path: Path) -> None:
     (tmp_path / "a.json").write_text(json.dumps({"mcpServers": {"files": {"command": "mcp-files", "args": ["/"]}}}))
     (tmp_path / "b.json").write_text(json.dumps({"mcpServers": {"web": {"type": "http", "url": "http://x/mcp"}}}))
-    argv = ["new-claude", "c", "--mcp-config", str(tmp_path / "a.json"), "--mcp-config", str(tmp_path / "b.json")]
+    argv = ["new-acp", "c", "--mcp-config", str(tmp_path / "a.json"), "--mcp-config", str(tmp_path / "b.json")]
     args = _parser().parse_args(argv)
-    args.agent_command = []
+    args.agent_command = ["agent"]
     spec = _spec(args)
-    assert isinstance(spec, ClaudeTtySpec)
+    assert isinstance(spec, AcpSpec)
     assert spec.mcp_servers == [
         McpStdio(name="files", command=["mcp-files", "/"]),
         McpHttp(name="web", url="http://x/mcp"),

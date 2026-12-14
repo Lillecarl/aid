@@ -17,7 +17,7 @@ from aid.launcher import ForkserverLauncher
 from aid.model_lists import ENV_LISTS
 from aid.paths import Paths
 from aid.plugins import ENV_PLUGINS_DIST, ENV_PLUGINS_PATH
-from aid.spec import AcpSpec, ClaudeTtySpec, NativeSpec, PermissionMode
+from aid.spec import AcpSpec, NativeSpec, PermissionMode
 from aid.speech import load as load_speech
 from aid.web.highlight import ENV_GRAMMARS, Grammars
 from aid_models.prices import ENV_PRICES
@@ -176,29 +176,6 @@ def py_spec(
         ask_autoselect_after=ask_autoselect_after,
         # The bundled classifier calls a real model; a test that wants one names a fake.
         supervisor_classifier=None,
-    )
-
-
-needs_pymux = pytest.mark.skipif(shutil.which("pymux") is None, reason="pymux is not on PATH")
-
-
-@pytest.fixture
-async def pymux_socket() -> AsyncIterator[str]:
-    directory = Path(tempfile.mkdtemp(prefix="aid-pymux-"))
-    socket = str(directory / "pymux.sock")
-    yield socket
-    await anyio.run_process(["pymux", "-S", socket, "kill-server"], check=False)
-    shutil.rmtree(directory, ignore_errors=True)
-
-
-def fake_spec(cwd: Path, socket: str, env: dict[str, str] | None = None, *, trust_cwd: bool = False) -> ClaudeTtySpec:
-    """Interactive Claude as `fake_claude.py` plays it, in the pymux server on `socket`."""
-    return ClaudeTtySpec(
-        cwd=str(cwd),
-        command=[sys.executable, str(TESTS / "fake_claude.py")],
-        env={"CLAUDE_CONFIG_DIR": str(cwd / "claude-config"), "FAKE_CLAUDE_CHANNELS": "1", **(env or {})},
-        pymux_socket=socket,
-        trust_cwd=trust_cwd,
     )
 
 

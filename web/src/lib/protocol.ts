@@ -35,12 +35,12 @@ export type Grant = "read" | "prompt" | "message" | "permissions" | "manage" | "
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "AgentKind".
  */
-export type AgentKind = "acp" | "native" | "claude-tty" | "claude-sdk";
+export type AgentKind = "acp" | "native" | "claude-sdk";
 /**
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "AgentSpec".
  */
-export type AgentSpec = AcpSpec | NativeSpec | ClaudeTtySpec | ClaudeSdkSpec;
+export type AgentSpec = AcpSpec | NativeSpec | ClaudeSdkSpec;
 /**
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "JsonValue".
@@ -377,56 +377,6 @@ export interface Sandbox {
   writable?: string[];
 }
 /**
- * Interactive Claude Code in a pymux window: prompts are pasted in, events come from its transcript.
- *
- * A person can attach to the window, and Remote Control works, which the Agent SDK behind ACP does not offer.
- *
- * This interface was referenced by `AidProtocol`'s JSON-Schema
- * via the `definition` "ClaudeTtySpec".
- */
-export interface ClaudeTtySpec {
-  aid_tools?: boolean;
-  args?: string[];
-  /**
-   * @minItems 1
-   */
-  command?: [string, ...string[]];
-  cwd: string;
-  env?: {
-    [k: string]: string;
-  };
-  fork_from?: string | null;
-  hooks?: Hook[];
-  inherit_env?: boolean;
-  kind: "claude-tty";
-  mcp_servers?: McpServers;
-  parent?: string | null;
-  /**
-   * @minItems 1
-   */
-  pymux_command?: [string, ...string[]];
-  pymux_socket?: string | null;
-  supervisor?: string | null;
-  supervisor_classifier?: string | null;
-  supervisor_nudge_budget?: number;
-  supervisor_permission_absent_timeout?: number;
-  supervisor_permission_timeout?: number;
-  tags?: {
-    /**
-     * This interface was referenced by `undefined`'s JSON-Schema definition
-     * via the `patternProperty` "^[A-Za-z0-9_.:/-]{1,64}$".
-     */
-    [k: string]: string;
-  };
-  tool_permissions?: {
-    [k: string]: PermissionMode1;
-  };
-  trust_cwd?: boolean;
-  worker_ca?: string | null;
-  worker_command?: [string, ...string[]] | null;
-  worker_endpoint?: string | null;
-}
-/**
  * Claude Code driven directly over NDJSON (`claude -p`), so sessions get Remote Control.
  *
  * Skeleton slice A: one process per prompt, resumed by the persisted session id. Permissions, Remote Control,
@@ -720,10 +670,8 @@ export interface PermissionDecision {
  * - opencode 1.x: the turn's last model response only.
  * - Native: the run, every request. `input_tokens` follows the provider: Chat Completions counts cache reads
  *   in it, Anthropic's Messages API does not.
- * - claude-tty: the main conversation's messages, each counted once; subagents write transcripts of their own,
- *   which aid does not read.
  *
- * `context_used`/`context_size` come from the agent's own report for ACP and claude-tty. The native backend sets them
+ * `context_used`/`context_size` come from the agent's own report for ACP. The native backend sets them
  * itself: `context_size` is the session's context gauge (`max_context`, half the model window by default) and
  * `context_used` is aid's rough estimate of the send view, since the engine reports no window of its own.
  *
@@ -905,9 +853,8 @@ export interface Started {
   type: "started";
 }
 /**
- * Something happened to the agent's session outside a turn: interactive Claude compacted its context,
- * cleared it (a new agent session follows, with a Started), or ended; or the session moved directory, or changed
- * its sandbox.
+ * Something happened to the agent's session outside a turn: it compacted its context, the session moved
+ * directory, or it changed its sandbox.
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "Lifecycle".
@@ -1108,7 +1055,7 @@ export interface WithdrawMessage {
 }
 /**
  * Change a session's permission modes: `default`, the spec's `permission`, and `tools` by name (None returns a
- * tool to its default); every kind but claude-tty. Saved in the spec; a running worker applies them to its next
+ * tool to its default). Saved in the spec; a running worker applies them to its next
  * request (claude-sdk: its next prompt), while a request already waiting keeps its own.
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
@@ -1184,7 +1131,7 @@ export interface SetHidden {
   session: string;
 }
 /**
- * Start a stopped session's worker without a turn; for interactive Claude, its pane. A running one is left be.
+ * Start a stopped session's worker without a turn. A running one is left be.
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "StartSession".

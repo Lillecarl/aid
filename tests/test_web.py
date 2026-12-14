@@ -21,7 +21,7 @@ import aid
 from aid.web import OidcConfig, create_app, serve
 from aid.web.app import ENV_ASSETS
 from aid_agent.attachments import AttachmentStore
-from tests.conftest import GRAMMARS, SPEECH_MODEL, fake_spec, needs_pymux, py_spec
+from tests.conftest import GRAMMARS, SPEECH_MODEL, py_spec
 from tests.test_attachments import png
 from tests.test_speech import SAID, speech
 from tests.web_harness import (
@@ -452,40 +452,6 @@ async def test_zws_takes_the_origin_of_a_forward_on_another_port(web: Web) -> No
                 ):
                     pass
             tg.cancel_scope.cancel()
-
-
-@needs_pymux
-async def test_pane_relay(web: Web, tmp_path: Path, pymux_socket: str, daemon: Paths) -> None:
-    url = web.url.replace("http://", "ws://")
-    with anyio.fail_after(TIMEOUT):
-        async with aid.connect(daemon) as other:
-            await other.create("tty", fake_spec(tmp_path, pymux_socket))
-            await other.create("py", py_spec(tmp_path, "agents:echo"))
-        headers = await zws_cookie(web)
-        origin = cast(Origin, web.url)
-        async with ws_connect(f"{url}/api/sessions/tty/pane", origin=origin, additional_headers=headers) as ws:
-            welcome = json.loads(await ws.recv())
-            first = json.loads(await ws.recv())
-            await ws.send(json.dumps({"type": "text", "text": "typed-in-the-browser"}))
-            seen = ""
-            while "typed-in-the-browser" not in seen:
-                frame = json.loads(await ws.recv())
-                seen = json.dumps(frame.get("rows", {}))
-        with pytest.raises(InvalidStatus):
-            async with ws_connect(
-                f"{url}/api/sessions/tty/pane",
-                origin=cast(Origin, "http://elsewhere.example"),
-                additional_headers=headers,
-            ):
-                pass
-        with pytest.raises(InvalidStatus):
-            async with ws_connect(f"{url}/api/sessions/py/pane", origin=origin, additional_headers=headers):
-                pass
-    assert welcome["type"] == "welcome"
-    assert welcome["writable"] is True
-    assert "background-color" in welcome["css"]
-    assert first["type"] == "frame"
-    assert first.get("whole") is True
 
 
 async def test_shutdown_closes_open_websockets(daemon: Paths, tmp_path: Path) -> None:

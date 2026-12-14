@@ -16,7 +16,6 @@ dependencies = [
   "httpx>=0.28",
   "hypercorn>=0.17",
   "itsdangerous>=2.2",
-  "libpymux",
   "mcp>=2.3",
   "numpy>=2.0",
   # aid.wire: the HTTP of aid's own model clients (#65; no model SDK); aid_agent.model catches its errors.
@@ -47,7 +46,6 @@ dependencies = [
   "tree-sitter>=0.25",
   # Its lexers highlight what no grammar knows; theme.py takes its styles. (Present via rich too.)
   "pygments>=2.19",
-  "watchfiles>=1.0",
   # The skills plugin: SKILL.md frontmatter is YAML (Agent Skills).
   "pyyaml>=6.0",
 ]

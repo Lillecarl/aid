@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from aid.spec import AcpSpec, ClaudeTtySpec, Hook, NativeSpec, match_hook
+from aid.spec import AcpSpec, Hook, NativeSpec, match_hook
 
 
 def test_valid_hook() -> None:
@@ -32,14 +32,11 @@ def test_hook_is_frozen() -> None:
 def test_specs_carry_hooks_default_empty() -> None:
     acp = AcpSpec(cwd="/", command=["a"])
     pyd = NativeSpec(cwd="/", agent="myagent")
-    tty = ClaudeTtySpec(cwd="/")
     assert acp.hooks == []
     assert pyd.hooks == []
-    assert tty.hooks == []
     hook = Hook(tool="*", match="secret", message="blocked")
     assert acp.model_copy(update={"hooks": [hook]}).hooks == [hook]
     assert pyd.model_copy(update={"hooks": [hook]}).hooks == [hook]
-    assert tty.model_copy(update={"hooks": [hook]}).hooks == [hook]
 
 
 def test_first_match_wins() -> None:

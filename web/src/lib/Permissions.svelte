@@ -98,12 +98,7 @@
 {#if status === null}
   <p class="muted">Loading…</p>
 {:else}
-  {#if status.permission === null}
-    <p class="muted">
-      Claude reads these rules when it starts: a change restarts it, when its turn ends if one runs. An ask
-      tool asks in the terminal pane and here.
-    </p>
-  {:else}
+  {#if status.permission !== null}
     <div class="bar">
       <label>
         {status.kind === "native"
@@ -158,9 +153,7 @@
         ? "Start the session to list its tools."
         : status.kind === "claude-sdk"
           ? "Send the session a prompt to list its tools."
-          : status.kind === "claude-tty"
-            ? "Its tools appear here as Claude uses them or asks about them."
-            : "Its tools appear here as the agent asks permission for them."}
+          : "Its tools appear here as the agent asks permission for them."}
     </p>
   {:else}
     <div class="bar" data-testid="permission-actions">

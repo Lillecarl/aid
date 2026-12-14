@@ -2,7 +2,7 @@
 
 AI server for persistent, cooperating agent sessions, with separate execution engines and extension hosts.
 Runs external ACP agents (`claude-agent-acp`, `opencode acp`, …), native agents (aid's own loop), and Claude Code
-through terminal and SDK backends, behind an async Python API, CLI and web UI.
+through its SDK protocol (`claude -p`), behind an async Python API, CLI and web UI.
 
 ## Architecture stance
 
@@ -78,7 +78,7 @@ on reusable decisions and current boundaries; put long investigations and dated 
 
 ## Layout
 
-- `src/aid/spec.py` — `AcpSpec` / `NativeSpec` / `ClaudeTtySpec` / `ClaudeSdkSpec`: what a session runs.
+- `src/aid/spec.py` — `AcpSpec` / `NativeSpec` / `ClaudeSdkSpec`: what a session runs.
 - `src/aid/protocol.py` — pydantic messages on the zmq sockets; `AidError`, `ModelCost`, `ModelEntry`, the run events (re-exported
   from `aid_models`: same classes).
 - `src/aid/daemon.py` — ROUTER for clients (`control.sock`), ROUTER for workers (`workers.sock`), session state.
@@ -274,7 +274,7 @@ on reusable decisions and current boundaries; put long investigations and dated 
   `ModelSlots` frees a session's slots when its worker exits (waits first, else its own next waiter inherits) and
   refuses a late acquire whose release overtook it (separate connections). Pricing asks the transport
   (`Transport.cache_reads_in_prompt`), never its class: wrappers hide classes.
-- `src/aid/backends/` — `acp.py`, `native.py`, `claude_tty.py`, `claude_sdk.py`; each implements `base.Backend`.
+- `src/aid/backends/` — `acp.py`, `native.py`, `claude_sdk.py`; each implements `base.Backend`.
 - `agent/src/aid_agent/attachments.py` — what native requests carry beside text (#66 images, #72 PDFs): `AttachmentPart(media_type,
   sha256, tool_call_id)` follows the UserPromptPart (or the ToolReturnPart) it goes with; `AttachmentStore` =
   `<session dir>/attachments/<sha256>`, format by magic bytes (PNG/JPEG/GIF/WebP, PDF `%PDF-`), caps 5 MB an image,
@@ -380,8 +380,6 @@ on reusable decisions and current boundaries; put long investigations and dated 
   Keep it free of `mcp` imports: every worker and the daemon import it.
 - `src/aid/mcp_server.py` — `python -m aid.mcp_server`, the tools as a stdio MCP server. The agent starts it; it
   imports user code, so never the daemon. Native sessions get the same functions in-process as a toolset.
-  For interactive Claude it is also the session's channel (research preview): it long-polls the daemon for the
-  session's messages and pushes `notifications/claude/channel`.
 - `src/aid/builtin_tools.py` — aid's own tools, in every session: `send_message`, `list_sessions`.
 - Request ids route replies across all clients: the daemon refuses an id in flight (`duplicate_id`); relays and
   plugins never pass a caller's id through unchecked.
@@ -391,8 +389,7 @@ on reusable decisions and current boundaries; put long investigations and dated 
   them pushed: `_steer` claims under `_Session.dispatch` (one open claim; wakes take it too), sends `Steer`, and
   finishes on Done, releases otherwise; claude-sdk writes them as uuid-stamped `user` lines and reads the prompt
   until every one is terminal (`docs/sdk-backend.md`, 2.1.346). The rest, and ACP, get a daemon-started wake turn
-  after the running turn; interactive Claude gets a
-  channel event, `wait_for_turn` held while `working`. A busy session's `ReceiveMessages` claims interrupts only;
+  after the running turn; `wait_for_turn` messages always wait for it. A busy session's `ReceiveMessages` claims interrupts only;
   the inbox checkpoint keeps `delivered` seqs past `through`, so out-of-order claims survive a restart. A wake turn has no client (`_Route.client` None).
   `aid.messaging.render_message`: a person's and background reports plain; another session's or a plugin's in
   `<aid-message from kind>` with an untrusted note (never `<system-reminder>`, which Claude reads as its harness).
@@ -400,9 +397,9 @@ on reusable decisions and current boundaries; put long investigations and dated 
   running worker there, records `Lifecycle(moved)`; refused while `busy`. Agents only `RequestDirectory` their own
   session (`change_directory` tool); a person answers (`AnswerDirectory`: page card, `aid cd --approve/--decline`,
   plugin `permissions`) under every permission mode, allow-all included, until the permissions rework. Approved
-  mid-turn → applied at turn end (or when claude-tty stops `working`), then aid tells the agent (`aid:` sender,
+  mid-turn → applied at turn end, then aid tells the agent (`aid:` sender,
   plain). Continuity measured: Claude Code 2.1.310 resumes across directories (the transcript stays under the old
-  project; `find_transcript` globs every project); claude-agent-acp 0.88.0 `session/load`s the same agent session
+  project); claude-agent-acp 0.88.0 `session/load`s the same agent session
   in the new cwd and knows it moved; native history is aid's; native turns name `cwd` in metadata. opencode 1.19.4
   keeps the conversation but its tools stay in the session's first directory (unsupported; not worked around).
 - Tags: `spec.tags` (`TagKey`/`TagValue`), labels aid never acts on. `SetTags` (control, page, `aid tag`, plugin
@@ -433,18 +430,12 @@ on reusable decisions and current boundaries; put long investigations and dated 
   worker start records `Started` (agent session id, agent, model) under a turn id of its own. What a turn's tokens
   cover differs per agent: `Usage`'s docstring says how, measured. The web UI must render every `HistoryItem` type:
   an unknown one breaks Chat.
-- claude-tty hooks: `aid/hook.py` runs as a file (no aid import: 0.04 s against 0.2 s per event), sends a `hook`
-  request, prints the answer, and fails open (exit 0, no output). The daemon routes it to the worker
-  (`HookBackend.hook`); worker state goes back as `Activity` (working, attention). Events: `HOOK_EVENTS`.
-- `usertee` (`aid/usertee.py`, a file like hook.py, zmq only): agents pipe output through it so a person sees what
+- `usertee` (`aid/usertee.py`, a file run as is, zmq only: no aid import): agents pipe output through it so a person sees what
   `tail` hides. `launcher.install_usertee` writes a shim to `runtime_dir/bin`, first on every worker's PATH (not the
-  venv's bin: its `python` would shadow the project's). Frames go to the worker's hook socket (`usertee_text`), on
+  venv's bin: its `python` would shadow the project's). Frames go to the worker's own socket (`serve_usertee`, `usertee_text`), on
   to the daemon as `Live`, out on the live topic as `LiveChunk`; the daemon keeps `LIVE_LIMIT` of the current turn
   for `GetLive`. Never recorded; fails open (cat). Agents learn of it from `instructions.USERTEE`;
   a native session only when offered an `execute`-kind tool (`environment(runs_programs=)`, from `session_tools`).
-- claude-tty follows its transcript for the worker's life (`FollowingBackend.follow`): a turn aid's `prompt()` waits
-  for is aid's; any other (typed into the pane, woken by a channel event) goes to the daemon as `Observed` entries
-  under a turn id of its own.
 - `src/aid/agents.py` — `aid.AgentDefinition` and `aid.InstructionsProvider`, interfaces plugins implement. Never
   import agent plugins in the daemon itself: it asks `aid.catalog` in a subprocess. `AgentDefinition.
   instruction_providers` picks the providers composed for its sessions (the supervisor: none); a spec's overrides.
@@ -477,7 +468,7 @@ on reusable decisions and current boundaries; put long investigations and dated 
   State is in memory: a restart starts a fresh episode.
   Permission routes (`ROUTES`): modes `supervisor` (supervisor → person → supervisor) and `ask_supervisor`
   (person → supervisor → person); engines treat both as `ask` (`PermissionMode.waits`) and know no routing; a
-  request carries its `mode` (claude-tty's none: the plugin reads the spec). A holder hands on by
+  request carries its `mode` (none: the plugin reads the spec). A holder hands on by
   `forward_permission` or silence (`SUPERVISOR_WINDOW`; a person: `supervisor_permission_timeout` / absent); the
   last decides; a handover to a person raises attention, the decision clears it; the worker's
   `permission_timeout` bounds the route (`_worker_bound`). The supervisor answers only routed requests
@@ -511,11 +502,11 @@ on reusable decisions and current boundaries; put long investigations and dated 
   baseline, then follow; a jump in seq is fetched. `idle=` yields None on quiet spells (never cancel the
   generator's receive). One SUB socket per follower, closed with it.
 - `src/aid/web/` — `aid web`: Starlette on hypercorn, OIDC login (`auth.py`), HTTP for what aid web answers itself
-  (`app.py`: files, speech, pane).
+  (`app.py`: files, speech).
 - `src/aid/web/zws.py` — the daemon for the page, as ZWS 2.0 (flags byte + body per WebSocket message; bare
   `ZWS2.0`, no mechanism): `/api/zws/control` a DEALER per WebSocket, `/api/zws/events` a SUB (`\x01`/`\x00` + topic).
-  Login + Origin gate both. Control admits only `PageRequest` (the allowlist; never `Hook`, `SendMessage`,
-  `ReceiveMessages`, pane requests) and swaps in its own request ids: the daemon routes and names turns by id across
+  Login + Origin gate both. Control admits only `PageRequest` (the allowlist; never `Steer`, `SendMessage`,
+  `ReceiveMessages`) and swaps in its own request ids: the daemon routes and names turns by id across
   clients. Page side: `web/src/lib/zws.ts` (socket, PING heartbeat, backoff) and `api.ts` (`call`, `follow*`:
   subscribe, then fetch the baseline, changes that beat it applied after; a dropped request fails, never resent).
 - `src/aid/schema.py` — `python -m aid.schema`: JSON Schema of what the page reads (serialization mode: defaults
@@ -604,7 +595,7 @@ on reusable decisions and current boundaries; put long investigations and dated 
 ```sh
 nix develop --file . shell --command sh -c 'ruff format src tests plugins && ruff check src tests plugins && pyright'
 nix develop --file . shell --command python -m pytest -p no:cacheprovider -n auto  # ~2 min; serial ~10
-nix build --file . tests      # the same suite in the sandbox, against a real pymux
+nix build --file . tests      # the same suite in the sandbox
 nix develop --file . shell --command env AID_LIVE_TESTS=1 python -m pytest -p no:cacheprovider -m live tests/test_live.py -n 4
 # ^ real servers, paid (~1 cent): a two-turn tool loop per provider route on its cheapest model, priced; a route
 #   without its key skips (#64). Run after touching a transport or a provider plugin.
@@ -698,29 +689,21 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   tools come from each prompt's `system init`; the worker sends `ToolsReported` before the prompt's reply when
   they change. ACP lists no tools: the daemon learns each name from a `PermissionRequest`
   (`_learn_tool`, `tool_group` in spec.py, no `acp` import in the daemon) and `AcpSpec.mode_for` answers it,
-  changed live through the worker. aid answers only what the agent asks. claude-tty: `ClaudeTtySpec.tool_permissions`
-  as the same rules at launch (`claude_rules`; ask merged into aid's `--settings` file), no default (Claude's;
-  measured 2.1.310: a denied tool is gone, an ask tool reaches aid as a PermissionRequest);
-  names learned from `PermissionRequest` and `ToolCall.tool` (transcript `tool_use`); a change restarts the
-  worker once neither aid's turn nor `working` runs (`restart_pending`, settled from `Activity` too).
+  changed live through the worker. aid answers only what the agent asks.
   The page's Permissions tab is the only place a person sets modes; the create form sends `ask`.
 - ACP permission requests: `AcpSpec.permission` allow/deny answers at once; `ask` waits for `AnswerPermission` (web
   card, `aid answer`), refused after `permission_timeout`. The worker's `_Client` emits `PermissionRequest` and
   `PermissionDecision` into the running prompt's events, whatever the mode; the daemon keeps the pending ones in
   `SessionStatus.permissions`. Turn cancel/end answers pending ones `cancelled` (ACP requires it). Requests only
-  come mid-prompt; outside one, `ask` falls back to deny. claude-tty asks in its pane and through the PermissionRequest hook.
-- claude-tty depends on Claude Code's screen and transcript, neither an API. `claude_tty.py` and
-  `transcript.py` say what was measured, on which version; re-measure before changing them.
-- libpymux and the `pymux` binary come from one pyterm pin (`default.nix`): the wire protocol still moves.
+  come mid-prompt; outside one, `ask` falls back to deny.
+- claude-sdk depends on Claude Code's stream-json, which is not a stable API. `claude_sdk.py`, `transcript.py` and
+  `docs/sdk-backend.md` say what was measured, on which version; re-measure before changing them.
 - Turn text and thinking reach every watcher on `session/<name>/stream/` (`StreamChunk`), published after the
   recorder took the delta, so a block's history entry precedes the next block's first delta; Chat shows chunks of
   turns it did not send as unrecorded rows and drops them on each recorded entry (one events socket keeps order).
 - Web live views stream only while their tab is mounted: status, list and history by `api.follow*` (the events
   WebSocket stays open on a hidden browser tab, User 2026-11-22: the window title, `links.windowTitle` set by App
-  alone, shows a waiting session there), Terminal by `<pymux-pane>` (pyterm's `pymux-element`, linked in as
-  `node_modules/pymux-pane`, removed while the browser tab is hidden)
-  over `/api/sessions/{name}/pane`, which relays `libpymux.PaneStream` without reading it. The element styles
-  through the CSSOM, so the CSP stays `default-src 'self'`: do not add inline allowances.
+  alone, shows a waiting session there). The CSP stays `default-src 'self'`: do not add inline allowances.
 - Web: a session runs commands on the host, so login needs a verified email on the allowlist; every WebSocket checks
   the Origin (it carries no CSRF header), and a mutating HTTP request (logout) needs the CSRF header. The CSP forbids inline script; agent output is text, never HTML.
   Markdown goes through marked's lexer into Svelte elements (`Markdown.svelte`), never `{@html}`.

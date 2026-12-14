@@ -98,10 +98,8 @@ class Usage(Event):
     - opencode 1.x: the turn's last model response only.
     - Native: the run, every request. `input_tokens` follows the provider: Chat Completions counts cache reads
       in it, Anthropic's Messages API does not.
-    - claude-tty: the main conversation's messages, each counted once; subagents write transcripts of their own,
-      which aid does not read.
 
-    `context_used`/`context_size` come from the agent's own report for ACP and claude-tty. The native backend sets them
+    `context_used`/`context_size` come from the agent's own report for ACP. The native backend sets them
     itself: `context_size` is the session's context gauge (`max_context`, half the model window by default) and
     `context_used` is aid's rough estimate of the send view, since the engine reports no window of its own.
     """
@@ -120,9 +118,8 @@ class Usage(Event):
     """Tokens in the context window at the turn's end."""
     context_size: int | None = None
     agent: str | None = None
-    """Set for a subagent's tokens (interactive Claude): its type, or `subagent` where Claude names none. They
-    are the subagent's own, recorded when it stops, and not in the turn's Usage. A fork's turn, recorded in its
-    parent after the fork's answer, is `fork <name>`."""
+    """Set for tokens another agent spent for this session, recorded beside its turns' Usage: a fork's turn,
+    recorded in its parent after the fork's answer, is `fork <name>`; a spawned child's, `spawned <name>`."""
     session_cost: Cost | None = None
     """The agent's own running total for its session, not this turn's share: ACP's `usage_update` cost is
     cumulative. It restarts with the agent's session."""

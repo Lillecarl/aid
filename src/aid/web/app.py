@@ -1,13 +1,12 @@
 """The web UI: a Starlette app in front of the daemon, reached through the same client as any other program.
 
 What the daemon answers reaches the page over the ZWS relays (`zws`). What aid web answers itself (the login, the
-session's files, speech to text, the pane) is plain HTTP and WebSockets here.
+session's files, speech to text) is plain HTTP and WebSockets here.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
 import re
 from contextlib import asynccontextmanager
 from functools import wraps
@@ -21,7 +20,6 @@ from hypercorn.asyncio import (
     serve as hypercorn_serve,  # pyright: ignore[reportUnknownVariableType] -- its WSGI branch types a bare dict
 )
 from hypercorn.config import Config as HypercornConfig
-from libpymux.streams import PaneStream, StreamRefused
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -48,7 +46,6 @@ from aid_agent.messages import AttachmentPart
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
 
-    from pydantic import JsonValue
     from starlette.requests import Request
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
     from starlette.websockets import WebSocket
@@ -261,57 +258,6 @@ async def transcribe(websocket: WebSocket) -> None:
             return
 
 
-@tracked
-async def pane(websocket: WebSocket) -> None:
-    """Interactive Claude's pane for `<pymux-pane>`: pymux's frames out, the viewer's keys in (Lillecarl/pymux#461).
-
-    A relay: it reads neither side. pymux spells the keys for the program's keyboard mode, and a stream opened
-    writable is the only way input reaches the pane. The boundary is here, in front of it: login and Origin, as for
-    any WebSocket, because whoever reaches the pymux socket can type into every pane on it.
-    """
-    if auth.current_user(websocket) is None or not auth.same_origin(websocket, websocket.app.state.oidc_config):
-        await websocket.close(code=WS_POLICY_VIOLATION)
-        return
-    client: Client = websocket.app.state.client
-    try:
-        address = await client.session(websocket.path_params["name"]).pane()
-    except AidError as error:
-        await websocket.close(code=WS_POLICY_VIOLATION, reason=error.message[:WS_REASON_MAX])
-        return
-    await websocket.accept()
-    try:
-        async with (
-            PaneStream(address.socket, address.pane, writable=True) as stream,
-            anyio.create_task_group() as tg,
-        ):
-
-            async def to_viewer() -> None:
-                async for frame in stream:
-                    await websocket.send_text(json.dumps(frame))
-                # The pane is gone: its stream's end is the whole signal (no frame says so).
-                tg.cancel_scope.cancel()
-
-            tg.start_soon(to_viewer)
-            while True:
-                message = await websocket.receive()
-                if message["type"] == "websocket.disconnect":
-                    break
-                if (text := message.get("text")) is None:
-                    continue
-                said: JsonValue = json.loads(text)
-                if not isinstance(said, dict):
-                    break
-                await stream.send(said)
-            tg.cancel_scope.cancel()
-    except StreamRefused as error:
-        await websocket.close(code=WS_POLICY_VIOLATION, reason=str(error)[:WS_REASON_MAX])
-        return
-    except json.JSONDecodeError, WebSocketDisconnect:
-        pass
-    with contextlib.suppress(RuntimeError):  # Already closed by the viewer.
-        await websocket.close()
-
-
 async def index(request: Request) -> Response:
     if auth.current_user(request) is None:
         return RedirectResponse("/login", status_code=303)
@@ -408,7 +354,6 @@ def create_app(
             Route("/api/speech", speech, methods=["GET"]),
             Route("/api/highlight", highlight_code, methods=["POST"]),
             WebSocketRoute("/api/transcribe", transcribe),
-            WebSocketRoute("/api/sessions/{name}/pane", pane),
             WebSocketRoute("/api/zws/control", zws.control),
             WebSocketRoute("/api/zws/events", zws.events),
         ],

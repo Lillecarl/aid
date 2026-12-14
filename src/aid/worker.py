@@ -23,16 +23,12 @@ import zmq.asyncio
 from aid.backends import open_backend
 from aid.backends.base import (
     CompactionBackend,
-    FollowingBackend,
-    HookBackend,
     PermissionBackend,
-    ScreenBackend,
     SteerBackend,
     ToolPolicyBackend,
     WatchBackend,
 )
 from aid.protocol import (
-    Activity,
     AidError,
     AnswerPermission,
     Cancel,
@@ -40,10 +36,7 @@ from aid.protocol import (
     Done,
     Event,
     Failure,
-    GetPane,
-    GetScreen,
     Hello,
-    Hook,
     Lifecycle,
     Live,
     Notify,
@@ -103,8 +96,8 @@ async def serve(
     sock = ctx.socket(zmq.DEALER)
     sock.setsockopt(zmq.LINGER, 1000)
     connect_curve(sock, endpoint, server_key, keys, trust_pem)
-    # The session's own hook socket, bound before the backend starts (Claude spawns inside it): hook.py's
-    # fast path, past the daemon. No CURVE: same local-trust domain as control.sock.
+    # The session's own socket for `aid/usertee.py`, bound before the backend starts, so its programs find it.
+    # No CURVE: same local-trust domain as control.sock.
     await anyio.to_thread.run_sync(Path(hook_endpoint.removeprefix("ipc://")).unlink, True)
     hook_sock = ctx.socket(zmq.ROUTER)
     hook_sock.setsockopt(zmq.LINGER, 1000)
@@ -123,9 +116,7 @@ async def serve(
             await worker.send(
                 Hello(started=backend.started(), tools=worker.reported, steers=isinstance(backend, SteerBackend))
             )
-            tg.start_soon(worker.serve_hooks, hook_sock)
-            if isinstance(backend, FollowingBackend):
-                tg.start_soon(worker.follow, backend)
+            tg.start_soon(worker.serve_usertee, hook_sock)
             if isinstance(backend, WatchBackend):
                 tg.start_soon(worker.watch, backend)
             await worker.serve()
@@ -159,7 +150,6 @@ class _Worker:
         self._backend = backend
         self._tg = tg
         self._send_lock = anyio.Lock()
-        self._hook_lock = anyio.Lock()
         self._busy = False
         self._turn: str | None = None
         self.reported: list[SessionTool] = []
@@ -170,44 +160,18 @@ class _Worker:
     async def _compacted(self, detail: str, digest: str) -> None:
         await self.record(uuid.uuid4().hex, Lifecycle(event="compacted", detail=detail, summary=digest))
 
-    async def serve_hooks(self, sock: zmq.asyncio.Socket) -> None:
-        """Answer `aid/hook.py`'s fast path: Hook requests on the worker's own ROUTER, past the daemon. Pass
-        `aid/usertee.py`'s output on to the daemon, answering nothing.
-        A bad frame never kills the loop: hooks fail open downstream, and a dead loop would wedge them
-        silently."""
+    async def serve_usertee(self, sock: zmq.asyncio.Socket) -> None:
+        """Pass `aid/usertee.py`'s output on to the daemon, answering nothing. A bad frame never kills the loop:
+        usertee fails open, and a dead loop would drop every later chunk silently."""
         while True:
             try:
-                *route, data = await sock.recv_multipart()
+                *_, data = await sock.recv_multipart()
                 if (text := usertee_text(data)) is not None:
                     await self.send(Live(text=text))
-                    continue
-                request = decode_request(data)
             except Exception:
-                log.exception("hook_frame_dropped")
-                continue
-            if not isinstance(request, Hook):
-                await self._hook_send(
-                    sock,
-                    route,
-                    Failure(id=request.id, code="unsupported", message=f"worker cannot {request.op} over hooks"),
-                )
-            elif isinstance(self._backend, HookBackend):
-                self._tg.start_soon(self._hook_direct, sock, route, self._backend, request)
-            else:
-                await self._hook_send(sock, route, Done(id=request.id))
+                log.exception("usertee_frame_dropped")
 
-    async def _hook_send(self, sock: zmq.asyncio.Socket, route: list[bytes], reply: Done | Failure) -> None:
-        async with self._hook_lock:
-            await sock.send_multipart([*route, encode(reply)])  # pyright: ignore[reportUnknownMemberType] -- pyzmq types msg_parts as a bare Sequence
-
-    async def _hook_direct(
-        self, sock: zmq.asyncio.Socket, route: list[bytes], backend: HookBackend, request: Hook
-    ) -> None:
-        await self._hook_send(sock, route, await self._answer_hook(backend, request))
-
-    async def send(
-        self, reply: Hello | ToolsReported | Event | Done | Failure | Observed | Activity | Notify | Live
-    ) -> None:
+    async def send(self, reply: Hello | ToolsReported | Event | Done | Failure | Observed | Notify | Live) -> None:
         async with self._send_lock:
             await self._sock.send(encode(reply))
 
@@ -217,14 +181,8 @@ class _Worker:
     async def record(self, turn: str, item: HistoryItem) -> None:
         await self.send(Observed(turn=turn, item=item))
 
-    async def follow(self, backend: FollowingBackend) -> None:
-        await backend.follow(self.record, self.send)
-        log.info("agent_gone")
-        self._tg.cancel_scope.cancel()
-
     async def watch(self, backend: WatchBackend) -> None:
-        """The session's watch loop, for the worker's life. A failure here must not take the worker: unlike
-        `follow`, its return says nothing about the agent."""
+        """The session's watch loop, for the worker's life. A failure here must not take the worker."""
         try:
             await backend.watch(self.notify)
         except Exception:
@@ -257,20 +215,6 @@ class _Worker:
                     else:
                         self._busy = True
                         self._tg.start_soon(self._compact, request)
-                case GetScreen():
-                    self._tg.start_soon(self._screen, request)
-                case GetPane():
-                    if isinstance(self._backend, ScreenBackend):
-                        await self.send(Done(id=request.id, data=self._backend.pane_address().model_dump(mode="json")))
-                    else:
-                        await self.send(
-                            Failure(id=request.id, code="no_screen", message="this session has no terminal")
-                        )
-                case Hook():
-                    if isinstance(self._backend, HookBackend):
-                        self._tg.start_soon(self._hook, self._backend, request)
-                    else:
-                        await self.send(Done(id=request.id))
                 case AnswerPermission():
                     if isinstance(self._backend, PermissionBackend) and self._backend.answer_permission(
                         request.request_id, request.option_id, request.plugin, request.text, request.supervisor
@@ -306,30 +250,6 @@ class _Worker:
             await self.send(Done(id=request.id))
         else:
             await self.send(Failure(id=request.id, code="not_steered", message="the running turn took no messages"))
-
-    async def _hook(self, backend: HookBackend, request: Hook) -> None:
-        await self.send(await self._answer_hook(backend, request))
-
-    @staticmethod
-    async def _answer_hook(backend: HookBackend, request: Hook) -> Done | Failure:
-        try:
-            answer = await backend.hook(request.event, request.payload)
-        except Exception as error:
-            log.exception("hook_failed", event=request.event)
-            return Failure(id=request.id, code="hook_failed", message=f"{type(error).__name__}: {error}")
-        return Done(id=request.id, data=answer)
-
-    async def _screen(self, request: GetScreen) -> None:
-        if not isinstance(self._backend, ScreenBackend):
-            await self.send(Failure(id=request.id, code="no_screen", message="this session has no terminal"))
-            return
-        try:
-            view = await self._backend.screen(stylesheet=request.stylesheet, since=request.since, wait=request.wait)
-        except Exception as error:
-            log.exception("screen_failed", id=request.id)
-            await self.send(Failure(id=request.id, code="screen_failed", message=f"{type(error).__name__}: {error}"))
-        else:
-            await self.send(Done(id=request.id, data=view.model_dump(mode="json")))
 
     async def _compact(self, request: CompactSession) -> None:
         try:

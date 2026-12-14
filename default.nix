@@ -72,7 +72,7 @@ let
     aid-models = [ "test" ];
     aid-agent = [ "test" ];
   };
-  ui = pkgs.callPackage ./web { pymuxElement = p.pymux-element; };
+  ui = pkgs.callPackage ./web { };
   # The shell's UI skips the check: a protocol change makes protocol.ts stale until `npm run types`, and that
   # runs inside the shell. The package and the `tests` build keep the check.
   shellUi = ui.overrideAttrs { doCheck = false; };
@@ -214,7 +214,6 @@ let
         };
         aid = final.callPackage ./aid {
           inherit (p) mkProject;
-          pymuxApp = p.pymux;
           dex = pkgs.dex-oidc;
           webUi = ui;
           inherit
@@ -328,16 +327,12 @@ in
     vivarium = import (vivariumSrc + "/lib.nix") { inherit pkgs; };
   };
 
-  # From the same pyterm pin as libpymux: aid starts its own server with it, and the wire protocol still moves.
-  inherit (p) pymux;
-
   nixosModules.default = ./nix/nixos.nix;
   homeModules.default = ./nix/home-manager.nix;
 
   shell = pkgs.mkShell {
     packages = [
       devEnv
-      p.pymux
       pkgs.dex-oidc
       pkgs.nodejs_24
       pkgs.pyright
@@ -354,9 +349,6 @@ in
       export AID_REVERSE_TOOLS=${reverseTools}
       export AID_SQLITE_VEC=${sqliteVec}
       export PLAYWRIGHT_BROWSERS_PATH=${browsers}
-      # The element the web build links in; `npm ci` in web/ removes it, and the next shell puts it back.
-      mkdir -p ${lib.escapeShellArg (toString ./web)}/node_modules
-      ln -sfn ${p.pymux-element} ${lib.escapeShellArg (toString ./web)}/node_modules/pymux-pane
     '';
   };
 }

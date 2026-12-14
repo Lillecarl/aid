@@ -51,7 +51,7 @@ from aid.protocol import (
     Usage,
     Withdrawn,
 )
-from aid.spec import AcpSpec, ClaudeSdkSpec, ClaudeTtySpec, NativeSpec, PermissionMode, Private, Sandbox
+from aid.spec import AcpSpec, ClaudeSdkSpec, NativeSpec, PermissionMode, Private, Sandbox
 from aid.web import OidcConfig, create_app
 from aid.web import serve as serve_web
 from aid.web.app import ENV_ASSETS
@@ -262,13 +262,6 @@ def _parser() -> argparse.ArgumentParser:
 
     acp = with_permission(with_mcp(new("new-acp", "create a session running an ACP agent command, given after --")))
     acp.add_argument("--no-inherit-env", action="store_true", help="start the agent with only --env")
-
-    claude = with_mcp(
-        new("new-claude", "create a session running interactive Claude Code in pymux; claude args after --")
-    )
-    claude.add_argument("--trust", action="store_true", help="answer Claude Code's trust-this-folder dialog with yes")
-    claude.add_argument("--pymux-socket", help="the pymux server to run in (default: aid's own)")
-    claude.add_argument("--claude", default="claude", help="the claude executable")
 
     py = with_permission(new("new-py", "create a session running a native agent"))
     py.add_argument("agent", nargs="?", help="an agent `aid agents` lists, or module:attribute of an aid.Agent")
@@ -518,7 +511,7 @@ def _parser() -> argparse.ArgumentParser:
 def _split_agent_command(argv: Sequence[str]) -> tuple[list[str], list[str]]:
     """Split `new-acp ... -- cmd args` by hand: argparse.REMAINDER after a positional swallows options too."""
     argv = list(argv)
-    if argv[:1] not in (["new-acp"], ["new-claude"]) or "--" not in argv:
+    if argv[:1] != ["new-acp"] or "--" not in argv:
         return argv, []
     split = argv.index("--")
     return argv[:split], argv[split + 1 :]
@@ -558,24 +551,6 @@ def _spec(args: argparse.Namespace) -> AgentSpec:
             command=command,
             inherit_env=not args.no_inherit_env,
             permission=args.permission,
-            mcp_servers=_mcp_servers(args.mcp_config),
-            worker_command=worker_command,
-            worker_endpoint=worker_endpoint,
-            worker_ca=worker_ca,
-            supervisor=args.supervisor,
-            supervisor_permission_timeout=args.supervisor_permission_timeout,
-            supervisor_permission_absent_timeout=args.supervisor_permission_absent_timeout,
-            supervisor_nudge_budget=args.supervisor_nudge_budget,
-            tags=tags,
-        )
-    if args.command == "new-claude":
-        return ClaudeTtySpec(
-            cwd=cwd,
-            env=env,
-            command=[args.claude],
-            args=args.agent_command,
-            trust_cwd=args.trust,
-            pymux_socket=args.pymux_socket,
             mcp_servers=_mcp_servers(args.mcp_config),
             worker_command=worker_command,
             worker_endpoint=worker_endpoint,
@@ -767,7 +742,7 @@ def _permission_line(item: PermissionRequest | PermissionDecision) -> str:
 async def _client_command(args: argparse.Namespace) -> None:
     async with connect() as client:
         match args.command:
-            case "new-acp" | "new-py" | "new-claude" | "new-sdk":
+            case "new-acp" | "new-py" | "new-sdk":
                 await client.create(args.name, _spec(args))
                 print(args.name)
             case "list":

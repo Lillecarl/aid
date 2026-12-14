@@ -8,7 +8,6 @@
   import Permissions from "./Permissions.svelte";
   import Status from "./Status.svelte";
   import Tags from "./Tags.svelte";
-  import Terminal from "./Terminal.svelte";
 
   interface Props {
     name: string;
@@ -17,7 +16,7 @@
     ondeleted: () => void | Promise<void>;
   }
 
-  type Tab = "chat" | "files" | "terminal" | "permissions" | "status";
+  type Tab = "chat" | "files" | "permissions" | "status";
   const TAB_KEY = "aid.sessionTab";
 
   let { name, sessions, onchange, ondeleted }: Props = $props();
@@ -37,7 +36,6 @@
   const tabs = $derived<{ id: Tab; label: string }[]>([
     { id: "chat", label: "Chat" },
     { id: "files", label: "Files" },
-    ...(kind === "claude-tty" ? [{ id: "terminal" as const, label: "Terminal" }] : []),
     { id: "permissions" as const, label: "Permissions" },
     { id: "status", label: "Status" },
   ]);
@@ -45,7 +43,7 @@
   function stored(): Tab {
     try {
       const value = localStorage.getItem(TAB_KEY);
-      return value === "files" || value === "terminal" || value === "permissions" || value === "status"
+      return value === "files" || value === "permissions" || value === "status"
         ? value
         : "chat";
     } catch {
@@ -54,7 +52,6 @@
   }
 
   let chosen: Tab = $state(stored());
-  // The remembered tab may not exist for this session: a Terminal tab only for interactive Claude.
   const tab = $derived(tabs.some((t) => t.id === chosen) ? chosen : "chat");
   // Files mounts when first shown and then stays, keeping the open folders and file across tab switches.
   let filesShown = $state(false);
@@ -121,11 +118,7 @@
       <Files name={shown} />
     </div>
   {/if}
-  {#if tab === "terminal"}
-    <div class="panel">
-      <Terminal name={shown} />
-    </div>
-  {:else if tab === "permissions"}
+  {#if tab === "permissions"}
     <div class="panel scroll">
       <Permissions name={shown} />
     </div>

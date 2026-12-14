@@ -407,7 +407,7 @@
       await keepingPosition(trimTop);
     });
 
-  /** An entry the history stream sent: a turn this page did not send, such as one typed into the pane. */
+  /** An entry the history stream sent: a turn this page did not send, such as a wake. */
   function arrived(entry: HistoryEntry): void {
     if (entry.seq <= newest || hasNewer) return; // Seen already, or the rows end before it: scrolling fetches it.
     if (busy || loading || catchingUp || entry.seq !== newest + 1) {
@@ -885,7 +885,7 @@
         running = now;
         queued = status.queued;
         parent = status.parent ?? null;
-        steers = status.kind === "native" || status.kind === "claude-tty" || status.kind === "claude-sdk";
+        steers = status.kind === "native" || status.kind === "claude-sdk";
         moveRequest = status.directory_request;
       },
       () => undefined,

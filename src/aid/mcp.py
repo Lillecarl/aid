@@ -10,16 +10,16 @@ from acp.schema import EnvVariable, HttpHeader, HttpMcpServer, McpServerStdio, S
 from pydantic import JsonValue, TypeAdapter
 
 from aid.control import ENV_AGENT_CONNECTION
-from aid.paths import ENV_CHANNEL, ENV_RUNTIME_DIR, ENV_SESSION, ENV_STATE_DIR, default_paths
+from aid.paths import ENV_RUNTIME_DIR, ENV_SESSION, ENV_STATE_DIR, default_paths
 from aid.plugins import ENV_PLUGINS_PATH, plugins_path
-from aid.spec import BUILTIN_MCP_SERVER, AgentKind, McpHttp, McpServer, McpSse, McpStdio, PermissionMode
+from aid.spec import BUILTIN_MCP_SERVER, McpHttp, McpServer, McpSse, McpStdio, PermissionMode
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     import anyio
 
-    from aid.spec import AcpSpec, ClaudeSdkSpec, ClaudeTtySpec
+    from aid.spec import AcpSpec, ClaudeSdkSpec
 
 _servers: TypeAdapter[list[McpServer]] = TypeAdapter(list[McpServer])
 
@@ -58,11 +58,8 @@ def claude_rules(modes: Mapping[str, PermissionMode], *, aid_tools: bool) -> tup
     return allowed, denied, asked
 
 
-def builtin_server(session: str, *, channel: bool) -> McpStdio:
-    """`aid.mcp_server` for one session. The agent starts it with its own environment, which may lack ours.
-
-    `channel` makes it the session's channel too; only interactive Claude listens to one.
-    """
+def builtin_server(session: str) -> McpStdio:
+    """`aid.mcp_server` for one session. The agent starts it with its own environment, which may lack ours."""
     paths = default_paths()
     env = {
         ENV_PLUGINS_PATH: ":".join(str(p) for p in plugins_path()),
@@ -70,8 +67,6 @@ def builtin_server(session: str, *, channel: bool) -> McpStdio:
         ENV_RUNTIME_DIR: str(paths.runtime_dir),
         ENV_STATE_DIR: str(paths.state_dir),
     }
-    if channel:
-        env[ENV_CHANNEL] = "1"
     if connection := os.environ.get(ENV_AGENT_CONNECTION):
         env[ENV_AGENT_CONNECTION] = connection
     # The dev shell runs aid from src/ through PYTHONPATH; without it the server imports the venv's copy.
@@ -91,11 +86,11 @@ async def write_private(path: anyio.Path, text: str, mode: int) -> None:
     await path.write_text(text)
 
 
-def session_servers(spec: AcpSpec | ClaudeTtySpec | ClaudeSdkSpec, session: str) -> list[McpServer]:
+def session_servers(spec: AcpSpec | ClaudeSdkSpec, session: str) -> list[McpServer]:
     """What a session's agent gets. One function for new and resumed sessions, so both see the same list."""
     if not spec.aid_tools:
         return list(spec.mcp_servers)
-    return [*spec.mcp_servers, builtin_server(session, channel=spec.kind is AgentKind.CLAUDE_TTY)]
+    return [*spec.mcp_servers, builtin_server(session)]
 
 
 def to_acp(server: McpServer) -> McpServerStdio | HttpMcpServer | SseMcpServer:

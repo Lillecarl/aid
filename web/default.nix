@@ -3,8 +3,6 @@
   lib,
   buildNpmPackage,
   nodejs_24,
-  # `<pymux-pane>`, npm-shaped, from the pyterm pin: linked in as node_modules/pymux-pane.
-  pymuxElement,
 }:
 buildNpmPackage {
   pname = "aid-web";
@@ -27,11 +25,6 @@ buildNpmPackage {
 
   # Changes with package-lock.json: set lib.fakeHash, build, and take the hash the error prints.
   npmDepsHash = "sha256-N0OIbXPs3lzYBe+uFTZBWcB8vvrtP0aXMrNNQRiFwAg=";
-
-  # After npm's own install, which would drop a package the lock does not name.
-  preBuild = ''
-    ln -s ${pymuxElement} node_modules/pymux-pane
-  '';
 
   doCheck = true;
   checkPhase = ''

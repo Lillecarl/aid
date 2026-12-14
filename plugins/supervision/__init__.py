@@ -442,8 +442,7 @@ class Supervision(aid.Plugin):
     @staticmethod
     def _worker_bound(spec: AgentSpec, request: PermissionRequest) -> float | None:
         """Seconds the worker waits on this request itself: a handover past it is moot. An `ask_user` question
-        with a recommended option ends at the autoselect instead. None when the worker's bound is aid-unknown
-        (interactive Claude)."""
+        with a recommended option ends at the autoselect instead. None when the worker's bound is aid-unknown."""
         match spec:
             case AcpSpec(permission_timeout=timeout) | ClaudeSdkSpec(permission_timeout=timeout):
                 return timeout
@@ -455,8 +454,8 @@ class Supervision(aid.Plugin):
                 return None
 
     async def _route(self, watched: Watched, request: PermissionRequest, entry: HistoryEntry) -> None:
-        """Start a request on its way when its mode involves the supervisor. claude-tty's requests name no mode:
-        the spec's mode for the tool stands in."""
+        """Start a request on its way when its mode involves the supervisor. A request that names no mode takes the
+        spec's mode for the tool."""
         spec = watched.spec
         mode = request.mode or (spec.tool_permissions.get(request.tool_name) if request.tool_name else None)
         holders = ROUTES.get(mode) if mode is not None else None

@@ -8,25 +8,10 @@ from aid.protocol import AidError
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pydantic import JsonValue
-
-    from aid.protocol import (
-        Activity,
-        HistoryItem,
-        Output,
-        PaneAddress,
-        PaneView,
-        SessionEvent,
-        SessionTool,
-        Started,
-    )
+    from aid.protocol import Output, SessionEvent, SessionTool, Started
     from aid.spec import PermissionMode
 
 type Emit = Callable[[SessionEvent], Awaitable[None]]
-type Record = Callable[[str, HistoryItem], Awaitable[None]]
-"""Records an entry of a turn nobody sent through aid, under the turn id the backend chose."""
-type Report = Callable[[Activity], Awaitable[None]]
-"""Tells the daemon what the agent is doing."""
 type Notifier = Callable[[str, str], Awaitable[None]]
 """Tells the daemon a watch on one of the session's background tasks fired: its task id, and the report."""
 
@@ -49,27 +34,6 @@ class Backend(Protocol):
 def refuse_attachments(engine: str, attachments: Sequence[bytes]) -> None:
     if attachments:
         raise AidError("attachments_unsupported", f"{engine} sessions take no attachments yet")
-
-
-@runtime_checkable
-class FollowingBackend(Backend, Protocol):
-    """A backend whose agent also takes turns that do not come through aid.
-
-    `runtime_checkable` matches by method name alone: keep `follow` unique among backends."""
-
-    async def follow(self, record: Record, report: Report) -> None:
-        """Runs for the worker's life, recording those turns. It returns when the agent has gone, which ends the
-        worker."""
-        ...
-
-
-@runtime_checkable
-class HookBackend(Backend, Protocol):
-    """A backend whose agent calls aid from its hooks (`aid/hook.py`)."""
-
-    async def hook(self, event: str, payload: JsonValue) -> JsonValue:
-        """What the hook prints for the agent to act on; None for nothing."""
-        ...
 
 
 @runtime_checkable
@@ -134,13 +98,4 @@ class WatchBackend(Backend, Protocol):
 
     async def watch(self, notify: Notifier) -> None:
         """Runs for the worker's life, sending a notification per firing watch. It returns when nothing is
-        left to watch, which ends nothing — unlike `follow`, whose return means the agent is gone."""
-
-
-@runtime_checkable
-class ScreenBackend(Backend, Protocol):
-    """A backend with a terminal a person can look at."""
-
-    async def screen(self, *, stylesheet: bool, since: int | None, wait: float) -> PaneView: ...
-
-    def pane_address(self) -> PaneAddress: ...
+        left to watch, which ends nothing."""

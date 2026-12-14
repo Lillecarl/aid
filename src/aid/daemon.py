@@ -33,7 +33,6 @@ from aid.plugins import PLUGIN_FILE, Grant, PluginSpec
 from aid.protocol import (
     WORK_TTL,
     AcquireModelSlot,
-    Activity,
     AddPlugin,
     AidError,
     AnswerDirectory,
@@ -54,13 +53,10 @@ from aid.protocol import (
     FindSessions,
     GetHistory,
     GetLive,
-    GetPane,
-    GetScreen,
     GetSpec,
     GetStatus,
     GetSummary,
     Hello,
-    Hook,
     Invocation,
     Lifecycle,
     ListAgents,
@@ -123,10 +119,8 @@ from aid.slots import ModelSlots
 from aid.spec import (
     BUILTIN_MCP_SERVER,
     AcpSpec,
-    AgentKind,
     AgentSpecAdapter,
     ClaudeSdkSpec,
-    ClaudeTtySpec,
     NativeSpec,
     PermissionMode,
     Sandbox,
@@ -191,7 +185,7 @@ class _Session:
     turn: str | None = None
     """The prompt running now, a client's or a wake. The worker takes one at a time."""
     mail: anyio.Event = field(default_factory=anyio.Event)
-    """Set when `inbox` gains a message, for a channel server waiting on it."""
+    """Set when `inbox` gains a message, for a running native turn waiting on it (`ReceiveMessages`)."""
     steers: bool = False
     """The running worker's backend takes messages mid-turn by `Steer` (its Hello)."""
     dispatch: anyio.Lock = field(default_factory=anyio.Lock)
@@ -208,8 +202,6 @@ class _Session:
     """The running agent session's latest cost per currency: folded into `cost` when the next session starts."""
     permissions: dict[str, PermissionRequest] = field(default_factory=dict[str, PermissionRequest])
     """Requests the agent waits on, by request id."""
-    working: bool = False
-    """In a turn aid did not start, as the worker's Activity says."""
     live: str = ""
     """The newest `usertee` output, at most LIVE_LIMIT characters, of the turn `live_turn`."""
     live_turn: str | None = None
@@ -218,8 +210,7 @@ class _Session:
     tools: list[SessionTool] = field(default_factory=list[SessionTool])
     """What the last worker's Hello listed."""
     restart_pending: bool = False
-    """A sandbox change, or interactive Claude's tool modes, wait for the running turn to end before the worker
-    restarts under them."""
+    """A sandbox change waits for the running turn to end before the worker restarts under it."""
     spec_lock: anyio.Lock = field(default_factory=anyio.Lock)
     """Held from reading the spec to writing its change, so two changes never write over each other."""
     hidden: str | None = None
@@ -264,7 +255,7 @@ class _Session:
             kind=self.spec.kind,
             running=self.running,
             permissions=len(self.permissions),
-            working=self.working or self.turn is not None,
+            working=self.turn is not None,
             attention=self.attention,
             parent=self.spec.parent,
             supervisor=self.spec.supervisor,
@@ -277,11 +268,7 @@ class _Session:
 
     @property
     def busy(self) -> bool:
-        return self.working or self.turn is not None
-
-    @property
-    def uses_channel(self) -> bool:
-        return self.spec.kind is AgentKind.CLAUDE_TTY
+        return self.turn is not None
 
     def tool_modes(self) -> list[ToolMode]:
         """Each known tool's mode under the spec now, then the spec's settings for tools none reported. An unset
@@ -317,9 +304,6 @@ class _Session:
         match self.spec:
             case AcpSpec():
                 runs, servers = shlex.join(self.spec.command), [s.name for s in self.spec.mcp_servers]
-            case ClaudeTtySpec():
-                runs = shlex.join([*self.spec.command, *self.spec.args])
-                servers = [s.name for s in self.spec.mcp_servers]
             case NativeSpec():
                 runs, servers = self.spec.runs, []
             case ClaudeSdkSpec():
@@ -344,8 +328,8 @@ class _Session:
             permissions=list(self.permissions.values()),
             tools=self.tool_modes(),
             sandbox=self.spec.sandbox if isinstance(self.spec, NativeSpec) else None,
-            permission=None if isinstance(self.spec, ClaudeTtySpec) else self.spec.permission,
-            working=self.working or self.turn is not None,
+            permission=self.spec.permission,
+            working=self.turn is not None,
             attention=self.attention,
             parent=self.spec.parent,
             supervisor=self.spec.supervisor,
@@ -395,7 +379,7 @@ class _Peer:
             await self.listener.send(self.routing_id, payload)
         except zmq.ZMQError as error:
             # Agents connect to the workers socket, which is ROUTER_MANDATORY: one that left before its answer
-            # (a deleted session's channel server mid long-poll) makes the send raise. The answer has no reader.
+            # (a deleted session's tool call mid long-poll) makes the send raise. The answer has no reader.
             if error.errno != zmq.EHOSTUNREACH:
                 raise
             log.info("reply_undeliverable", agent_key=self.agent_key, plugin=self.plugin)
@@ -881,15 +865,6 @@ class Daemon:
                     session.turn = None
                     raise
                 return None
-            case GetScreen() | GetPane():
-                session = self._session(request.session)
-                if not session.uses_channel:
-                    raise AidError("no_screen", f"{session.name!r} has no terminal")
-                if not session.running:
-                    raise AidError("not_running", f"{session.name!r} is stopped, so it has no screen")
-                self._routes[request.id] = _Route(client, session.name)
-                await self._send_worker(session, request)
-                return None
             case GetStatus():
                 return Done(id=request.id, data=self._session(request.session).status().model_dump(mode="json"))
             case SendMessage():
@@ -898,7 +873,7 @@ class Daemon:
             case ReceiveMessages():
                 session = self._session(request.session)
                 # Outside a turn the inbox wakes a turn of its own; inside one, the turn may take them between steps.
-                if not session.uses_channel and session.turn is None:
+                if session.turn is None:
                     raise AidError("not_in_turn", f"{session.name!r} takes its messages as turns: none is running")
                 with anyio.move_on_after(request.wait):
                     while not session.inbox.ready(interrupts_only=session.busy):
@@ -939,14 +914,6 @@ class Daemon:
                     raise
                 await self._publish_turn(session.name, request.id, "started", "compact")
                 return None
-            case Hook():
-                session = self._session(request.session)
-                if not session.running or session.peer is None:
-                    return Done(id=request.id)  # A hook from before Hello, or after the worker went: nobody to tell.
-                # hook.py's fallback: its fast path asks the worker's own hook socket first.
-                self._routes[request.id] = _Route(client, session.name)
-                await self._send_worker(session, request)
-                return None
             case AnswerPermission():
                 session = self._session(request.session)
                 self._checked_pending(session, request.request_id, request.option_id, request.text)
@@ -959,12 +926,6 @@ class Daemon:
             case SetPermissions():
                 session = self._session(request.session)
                 await self._set_permissions(session, request)
-                if isinstance(session.spec, ClaudeTtySpec):
-                    # Claude reads its rules at launch only.
-                    if session.running:
-                        session.restart_pending = True
-                        await self._settle_restart(session)
-                    return Done(id=request.id)
                 if not session.running:
                     return Done(id=request.id)
                 self._routes[request.id] = _Route(client, session.name)
@@ -974,7 +935,7 @@ class Daemon:
                 session = self._session(request.session)
                 await self._set_hidden(session, None)
                 await self._ensure_running(session)
-                if session.inbox and not session.uses_channel and self._tg is not None:
+                if session.inbox and self._tg is not None:
                     self._tg.start_soon(self._deliver, session)
                 return Done(id=request.id)
             case StopSession():
@@ -1276,8 +1237,6 @@ class Daemon:
             raise AidError("to_self", f"{session.name!r} cannot message itself")
         if self._private(request.sender) and not is_private(session.spec):
             raise AidError("private", f"private session {request.sender!r} messages only private sessions")
-        if session.uses_channel and not session.spec.aid_tools:
-            raise AidError("cannot_receive", f"{session.name!r} has aid_tools off, so nothing reads its messages")
         await self._gate_message(request)
         await self._set_hidden(session, None)
         await self._accept_message(
@@ -1324,15 +1283,7 @@ class Daemon:
         if session.turn is not None and session.steers:
             await self._steer(session)
             return
-        if not session.uses_channel:
-            await self._deliver(session)
-            return
-        # Interactive Claude reads its inbox through the channel server it starts.
-        try:
-            await self._ensure_running(session)
-        except AidError:
-            log.exception("worker_start_failed", session=session.name)
-        await self._publish_changes()
+        await self._deliver(session)
 
     async def _steer(self, session: _Session) -> None:
         """Hand interrupting messages to the running turn. The claim stays open until the worker answers: Done
@@ -1429,7 +1380,7 @@ class Daemon:
             self._tg.start_soon(self._settle_directory, session)
         elif session.restart_pending and self._tg is not None:
             self._tg.start_soon(self._settle_restart, session)
-        elif session.inbox and not session.uses_channel and self._tg is not None:
+        elif session.inbox and self._tg is not None:
             self._tg.start_soon(self._deliver, session)
 
     async def _directory(self, session: _Session, cwd: str) -> str:
@@ -1453,13 +1404,10 @@ class Daemon:
             log.exception("record_tools_failed", session=session.name)
 
     async def _learn_tool(self, session: _Session, item: HistoryItem) -> None:
-        """ACP and interactive Claude list no tools up front: a request or a call names one, and the session keeps
-        it."""
+        """ACP lists no tools up front: a permission request names one, and the session keeps it."""
         match session.spec, item:
             case AcpSpec(), PermissionRequest(tool_name=str(name)):
                 learned = SessionTool(name=name, group=tool_group(name, "agent"), asks=True)
-            case ClaudeTtySpec(), PermissionRequest(tool_name=str(name)) | ToolCall(tool=str(name)):
-                learned = SessionTool(name=name, group=tool_group(name, "claude"), asks=False)
             case _:
                 return
         if all(tool.name != learned.name for tool in session.tools):
@@ -1468,8 +1416,6 @@ class Daemon:
     async def _set_permissions(self, session: _Session, request: SetPermissions) -> None:
         async with session.spec_lock:
             spec = session.spec
-            if isinstance(spec, ClaudeTtySpec) and request.default is not None:
-                raise AidError("unsupported", f"{session.name!r} has no default: Claude's own defaults decide")
             update: dict[str, object] = {"permission": request.default} if request.default else {}
             if request.tools:
                 tools = dict(spec.tool_permissions)
@@ -1585,7 +1531,7 @@ class Daemon:
         except AidError:
             # Saved all the same: the next prompt starts it, and shows why it fails.
             log.exception("restart_failed", session=session.name)
-        if session.inbox and not session.uses_channel and self._tg is not None:
+        if session.inbox and self._tg is not None:
             self._tg.start_soon(self._deliver, session)
         await self._publish_changes()
 
@@ -1736,7 +1682,7 @@ class Daemon:
                     await self._publish_turn(session.name, session.turn, "ended", "worker_exited")
                 session.turn, session.work_until = None, None
             session.permissions.clear()
-            session.working, session.attention = False, None
+            session.attention = None
             with contextlib.suppress(zmq.ZMQError):  # Shutting down: nobody is subscribed any more.
                 await self._publish_changes()
             session.exited.set()
@@ -1831,15 +1777,6 @@ class Daemon:
                         except OSError:
                             log.exception("record_turn_failed", session=name, turn=reply.turn)
                         await self._learn_tool(session, reply.item)
-                case Activity():
-                    if (session := self._sessions.get(name)) is not None:
-                        session.working, session.attention = reply.working, reply.attention
-                        if not session.busy and session.inbox:
-                            session.mail.set()  # The channel server holds what waits for the turn to end.
-                        if not session.busy and session.directory_request is not None and self._tg is not None:
-                            self._tg.start_soon(self._settle_directory, session)
-                        elif not session.busy and session.restart_pending and self._tg is not None:
-                            self._tg.start_soon(self._settle_restart, session)
                 case Notify():
                     if (session := self._sessions.get(name)) is not None:
                         await self._notify(session, reply)

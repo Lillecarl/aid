@@ -35,7 +35,6 @@ from aid.protocol import (
     encode,
 )
 from tests.conftest import py_spec
-from tests.test_hook import run_hook
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
@@ -169,22 +168,6 @@ async def test_session_marker_without_credentials_cannot_fall_back_to_administra
     with pytest.raises(AidError, match="unauthenticated"):
         async with aid.connect():
             pytest.fail("invalid credentials fell back to control")
-
-
-async def test_a_revoked_hook_connection_fails_open_without_waiting_for_permission(
-    server: tuple[Paths, RecordingLauncher], tmp_path: Path
-) -> None:
-    paths, launcher = server
-    with anyio.fail_after(30):
-        async with aid.connect(paths) as control:
-            session = await control.create("agent", py_spec(tmp_path, "agents:echo"))
-            old = launcher.launches[-1]
-            await session.stop()
-            async with agent_client(old):
-                # The bound is the claim: waiting on a permission would outlast it.
-                with anyio.fail_after(5):
-                    code, output, _ = await run_hook(paths.control, "agent", "PermissionRequest")
-                assert (code, output) == (0, "")
 
 
 @pytest.mark.parametrize("inherit", [True, False])

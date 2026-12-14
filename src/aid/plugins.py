@@ -111,8 +111,8 @@ NEEDS: Final[dict[str, Grant]] = {
     "attention": Grant.SUPERVISE,
     "publish_supervision": Grant.SUPERVISE,
 }
-"""The grant each request needs, by op. No grant covers the rest: a worker's (`hook`), a channel's (`receive`), the
-pane's (`screen`, `pane`) and the registry's own."""
+"""The grant each request needs, by op. No grant covers the rest: a running turn's (`receive`), the daemon's own
+(`steer`) and the registry's."""
 SERVING: Final = frozenset({"serve_calls", "call_result"})
 """Ops every registered plugin may send: serving its own calls needs no grant."""
 

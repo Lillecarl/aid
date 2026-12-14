@@ -116,7 +116,7 @@ class CompactSession(_Request):
 
 
 class StartSession(_Request):
-    """Start a stopped session's worker without a turn; for interactive Claude, its pane. A running one is left be."""
+    """Start a stopped session's worker without a turn. A running one is left be."""
 
     op: Literal["start"] = "start"
     session: str
@@ -267,15 +267,15 @@ class Delivery(StrEnum):
     """When a message reaches a session that is in a turn."""
 
     INTERRUPT = "interrupt"
-    """Between the running turn's steps where the session takes messages there (native, interactive Claude);
-    after the turn elsewhere."""
+    """Into the running turn where the engine takes messages there (native between its steps, claude-sdk at its
+    next model request); after the turn elsewhere."""
     WAIT_FOR_TURN = "wait_for_turn"
     """After the running turn ends, as a turn of its own."""
 
 
 class SendMessage(_Request):
-    """A message to another session. The daemon wakes it: a turn of its own for ACP and native, a channel
-    event for interactive Claude. `sender` is a session name, or None for a person."""
+    """A message to another session. The daemon wakes it: a turn of its own when idle, the running turn where the
+    engine takes it (`Delivery.INTERRUPT`). `sender` is a session name, or None for a person."""
 
     op: Literal["send"] = "send"
     to: str
@@ -336,8 +336,7 @@ class PersonFork(_Request):
 
 class ReceiveMessages(_Request):
     """The messages waiting for a session, taken out of its mailbox. Waits up to `wait` seconds for one to arrive;
-    an empty list means none did. An interactive Claude session's channel server asks; any other session only
-    during a turn, between its steps (a native turn, with `wait` 0)."""
+    an empty list means none did. Only during a turn, between its steps (a native turn, with `wait` 0)."""
 
     op: Literal["receive"] = "receive"
     session: str
@@ -380,25 +379,6 @@ class GetStatus(_Request):
     session: str
 
 
-class GetScreen(_Request):
-    """What interactive Claude's pane shows now, as HTML. The daemon forwards it to the session's worker."""
-
-    op: Literal["screen"] = "screen"
-    session: str
-    stylesheet: bool = False
-    """Also return the stylesheet the HTML is written against, with the pane's own colours."""
-    since: int | None = None
-    """A revision already drawn: answer once the pane has left it, or after `wait` seconds with it unchanged."""
-    wait: Annotated[float, Field(gt=0, le=60)] = 25
-
-
-class GetPane(_Request):
-    """Where interactive Claude's pane lives: the pymux socket and pane id, for a relay that streams it."""
-
-    op: Literal["pane"] = "pane"
-    session: str
-
-
 class AnswerPermission(_Request):
     """A person's answer to a pending PermissionRequest: one of its options, or None to cancel it. `text`
     is the person's own words: with an option, alongside the pick; alone, the whole answer, which only a
@@ -418,7 +398,7 @@ class AnswerPermission(_Request):
 
 class SetPermissions(_Request):
     """Change a session's permission modes: `default`, the spec's `permission`, and `tools` by name (None returns a
-    tool to its default); every kind but claude-tty. Saved in the spec; a running worker applies them to its next
+    tool to its default). Saved in the spec; a running worker applies them to its next
     request (claude-sdk: its next prompt), while a request already waiting keeps its own."""
 
     op: Literal["set_permissions"] = "set_permissions"
@@ -433,17 +413,6 @@ class GetLive(_Request):
 
     op: Literal["live"] = "live"
     session: str
-
-
-class Hook(_Request):
-    """A Claude Code hook event of a claude-tty session, from `aid/hook.py`. Done's data is what the hook prints
-    for Claude, or None. hook.py asks the worker's own hook socket first; this leg is its fallback, for hooks
-    from before the worker bound it or after it went."""
-
-    op: Literal["hook"] = "hook"
-    session: str
-    event: str
-    payload: JsonValue
 
 
 class AddPlugin(_Request):
@@ -610,8 +579,6 @@ class PublishSupervision(_Request):
 
 type Request = Annotated[
     GetStatus
-    | GetScreen
-    | GetPane
     | CreateSession
     | ListSessions
     | Prompt
@@ -643,7 +610,6 @@ type Request = Annotated[
     | ReceiveMessages
     | AnswerPermission
     | SetPermissions
-    | Hook
     | AddPlugin
     | ListPlugins
     | RemovePlugin
@@ -899,9 +865,8 @@ class Started(_Message):
 
 
 class Lifecycle(_Message):
-    """Something happened to the agent's session outside a turn: interactive Claude compacted its context,
-    cleared it (a new agent session follows, with a Started), or ended; or the session moved directory, or changed
-    its sandbox."""
+    """Something happened to the agent's session outside a turn: it compacted its context, the session moved
+    directory, or it changed its sandbox."""
 
     type: Literal["lifecycle"] = "lifecycle"
     event: Literal["compacted", "cleared", "ended", "moved", "sandboxed", "supervised"]
@@ -1034,7 +999,7 @@ class SessionInfo(_Message):
     permissions: int = 0
     """Permission requests the agent waits on an answer to."""
     working: bool = False
-    """In a turn: aid's, or one typed into the pane."""
+    """A turn is running."""
     attention: str | None = None
     """What the agent asks a person to look at, in its own words."""
     parent: str | None = None
@@ -1093,7 +1058,7 @@ class SessionStatus(_Message):
     busy: bool
     """A turn is running, a client's or a wake."""
     pending: int
-    """Messages waiting: for the running turn to end, or for interactive Claude's channel to take them."""
+    """Messages waiting for the running turn to end, or to be handed to it."""
     queued: list[QueuedMessage] = Field(default_factory=list[QueuedMessage])
     """Those messages, oldest first."""
     pid: int | None
@@ -1115,10 +1080,9 @@ class SessionStatus(_Message):
     sandbox: Sandbox | None = None
     """A native session's sandbox (`NativeSpec.sandbox`)."""
     permission: PermissionMode | None = None
-    """The spec's mode for tools without their own: native tools that ask for themselves, other kinds' requests.
-    None for claude-tty, which asks in its own pane."""
+    """The spec's mode for tools without their own: native tools that ask for themselves, other kinds' requests."""
     working: bool = False
-    """In a turn: aid's, or one typed into the pane."""
+    """A turn is running."""
     attention: str | None = None
     """What the agent asks a person to look at, in its own words."""
     parent: str | None = None
@@ -1137,24 +1101,6 @@ class SessionStatus(_Message):
     """The latest turn's context, as its Usage measured it; None until a turn measured one."""
     context_size: int | None = None
     """What `context_used` is measured against (Usage.context_size)."""
-
-
-class PaneAddress(_Message):
-    socket: str
-    """The pymux server's unix socket. Whoever can open it can type into every pane on it."""
-    pane: str
-    """The pane id, such as `%1002`."""
-
-
-class PaneView(_Message):
-    revision: int
-    """pymux's revision of the pane, read before `html` was drawn: `html` is at least this new. Compare it, never
-    order it; -1 from a pymux too old to count."""
-    html: str
-    """A `<pre class="pyte-screen">` of the visible rows, drawn by pymux. No cursor yet."""
-    stylesheet: str | None = None
-    overlay: str | None = None
-    """A pymux mode drawn over the pane, such as copy mode, which `html` does not show."""
 
 
 class Event(_Message):
@@ -1203,21 +1149,12 @@ class StartFailed(_Message):
 
 
 class Observed(_Message):
-    """From a worker, unasked: an entry of a turn nobody sent through aid, such as a prompt typed into interactive
-    Claude's pane. The worker names the turn; the daemon records the entry under it."""
+    """From a worker, unasked: an entry outside any prompt's turn, such as a compaction the backend chose. The worker
+    names the turn; the daemon records the entry under it."""
 
     reply: Literal["observed"] = "observed"
     turn: str
     item: HistoryItem
-
-
-class Activity(_Message):
-    """From a worker, unasked: what its agent is doing, where aid learns it besides its own turns (Claude Code's
-    hooks)."""
-
-    reply: Literal["activity"] = "activity"
-    working: bool
-    attention: str | None = None
 
 
 class Notify(_Message):
@@ -1252,7 +1189,7 @@ class Invocation(_Message):
 
 
 type Reply = Annotated[
-    Event | Done | Failure | Hello | ToolsReported | StartFailed | Observed | Activity | Notify | Live | Invocation,
+    Event | Done | Failure | Hello | ToolsReported | StartFailed | Observed | Notify | Live | Invocation,
     Field(discriminator="reply"),
 ]
 

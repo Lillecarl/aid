@@ -12,7 +12,7 @@
   let { oncreated }: Props = $props();
 
   let name = $state("");
-  let kind: AgentKind = $state("claude-tty");
+  let kind: AgentKind = $state("claude-sdk");
   let dir = $state("");
   let command = $state("claude-agent-acp");
   let agent = $state("");
@@ -25,12 +25,10 @@
   let providers = $state<ProviderModels[]>([]);
   let modelId = $state("");
   let models = $state<ModelEntry[]>([]);
-  let args = $state("");
   let model = $state("");
   // One regex per line; empty offers every tool to an agent, none to instructions (Lillecarl/aid#50).
   let tools = $state("");
   let spawnModels = $state("");
-  let trust = $state(false);
   let error = $state("");
   let busy = $state(false);
 
@@ -56,8 +54,6 @@
         const ceiling = patterns.length ? { tools: patterns } : {};
         return { kind, cwd, agent, permission, ...chosenModel, ...ceiling, ...spawn };
       }
-      case "claude-tty":
-        return { kind, cwd, args: words(args), trust_cwd: trust };
       case "claude-sdk":
         return { kind, cwd, model, permission };
     }
@@ -159,8 +155,7 @@
   <label>
     Kind
     <select bind:value={kind}>
-      <option value="claude-tty">Claude Code (interactive)</option>
-      <option value="claude-sdk">Claude Code (streaming)</option>
+      <option value="claude-sdk">Claude Code</option>
       <option value="acp">ACP agent</option>
       <option value="native">Native agent</option>
     </select>
@@ -251,11 +246,8 @@
         data-testid="spawn-models"
       ></textarea>
     </label>
-  {:else if kind === "claude-sdk"}
-    <label>Model <input bind:value={model} required placeholder="opus" /></label>
   {:else}
-    <label>Claude arguments <input bind:value={args} placeholder="--model opus" /></label>
-    <label class="check"><input type="checkbox" bind:checked={trust} /> Trust the directory</label>
+    <label>Model <input bind:value={model} required placeholder="opus" /></label>
   {/if}
   <button type="submit" disabled={busy}>{busy ? "Starting…" : "Create"}</button>
   {#if error}<p class="error">{error}</p>{/if}
@@ -274,13 +266,5 @@
   .error {
     white-space: pre-wrap;
     font-size: 0.9em;
-  }
-  label.check {
-    display: flex;
-    gap: 0.4rem;
-    align-items: center;
-  }
-  label.check input {
-    width: auto;
   }
 </style>
