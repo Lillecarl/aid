@@ -384,6 +384,11 @@ export async function setSandbox(name: string, sandbox: Sandbox | null): Promise
   await call({ op: "sandbox", session: name, sandbox });
 }
 
+/** Change a session's model: claude-sdk takes it at its next turn, a running native worker restarts on it. */
+export async function setModel(name: string, model: string): Promise<void> {
+  await call({ op: "set_model", session: name, model });
+}
+
 /** Change the session supervising this one; null ends supervision. */
 export async function setSupervisor(name: string, supervisor: string | null): Promise<void> {
   await call({ op: "supervisor", session: name, supervisor });

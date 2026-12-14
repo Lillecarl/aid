@@ -1285,7 +1285,7 @@
     "JsonValue": {},
     "Lifecycle": {
       "additionalProperties": false,
-      "description": "Something happened to the agent's session outside a prompt: it compacted its context, the session moved\ndirectory, it changed its sandbox, or the engine started a turn by itself (`woke`, that turn's first entry).",
+      "description": "Something happened to the agent's session outside a prompt: it compacted its context, the session moved\ndirectory, it changed its sandbox or model, or the engine started a turn by itself (`woke`, that turn's first\nentry).",
       "properties": {
         "detail": {
           "anyOf": [
@@ -1303,6 +1303,7 @@
             "compacted",
             "cleared",
             "ended",
+            "model",
             "moved",
             "sandboxed",
             "supervised",
@@ -2158,6 +2159,7 @@
           "models": "#/$defs/ListModels",
           "prompt": "#/$defs/Prompt",
           "sandbox": "#/$defs/SetSandbox",
+          "set_model": "#/$defs/SetModel",
           "set_permissions": "#/$defs/SetPermissions",
           "start": "#/$defs/StartSession",
           "status": "#/$defs/GetStatus",
@@ -2220,6 +2222,9 @@
         },
         {
           "$ref": "#/$defs/SetPermissions"
+        },
+        {
+          "$ref": "#/$defs/SetModel"
         },
         {
           "$ref": "#/$defs/SetSandbox"
@@ -3541,6 +3546,34 @@
         "session"
       ],
       "title": "SetHidden",
+      "type": "object"
+    },
+    "SetModel": {
+      "additionalProperties": false,
+      "description": "Change a session's model (`spec.model`): saved in its spec. A running worker whose backend changes it live\n(`Hello.sets_model`: claude-sdk) takes it at its next turn; any other restarts, at once when idle, else when its\nturn ends. Refused for ACP sessions, whose agent picks its own model.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "model": {
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "op": {
+          "const": "set_model",
+          "default": "set_model",
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "session",
+        "model"
+      ],
+      "title": "SetModel",
       "type": "object"
     },
     "SetPermissions": {

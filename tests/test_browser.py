@@ -717,6 +717,22 @@ async def test_permissions_tab_turns_the_sandbox_on(page: Page, session_daemon: 
     assert status.sandbox == Sandbox(network=False)
 
 
+async def test_permissions_tab_changes_the_model(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
+    await seed_session(session_daemon, tmp_path, "switch", "agents:coder")
+    await open_session(page, "switch")
+    await page.get_by_role("tab", name="Permissions").click()
+    form = page.get_by_test_id("model")
+    await form.get_by_test_id("model-input").fill("scripted/planned")
+    await form.get_by_test_id("model-save").click()
+    spec_file = anyio.Path(session_daemon.session_dir("switch")) / "spec.json"
+    with anyio.fail_after(TIMEOUT):
+        while json.loads(await spec_file.read_text()).get("model") != "scripted/planned":  # noqa: ASYNC110 -- the page saves it
+            await anyio.sleep(0.05)
+    with anyio.fail_after(TIMEOUT):
+        while await form.get_by_test_id("model-input").input_value() != "":  # noqa: ASYNC110 -- cleared once saved
+            await anyio.sleep(0.05)
+
+
 async def test_fork_usage_names_the_fork(page: Page, session_daemon: Paths, tmp_path: Path) -> None:
     """A fork's tokens ride its answer into the parent; the row names the fork, not a Claude subagent."""
     await seed_session(session_daemon, tmp_path, "forker", "agents:echo")

@@ -129,6 +129,7 @@ export type PageRequest =
   | CompactSession
   | AnswerPermission
   | SetPermissions
+  | SetModel
   | SetSandbox
   | SetSupervisor
   | SetTags
@@ -908,14 +909,15 @@ export interface Started {
 }
 /**
  * Something happened to the agent's session outside a prompt: it compacted its context, the session moved
- * directory, it changed its sandbox, or the engine started a turn by itself (`woke`, that turn's first entry).
+ * directory, it changed its sandbox or model, or the engine started a turn by itself (`woke`, that turn's first
+ * entry).
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "Lifecycle".
  */
 export interface Lifecycle {
   detail: string | null;
-  event: "compacted" | "cleared" | "ended" | "moved" | "sandboxed" | "supervised" | "woke";
+  event: "compacted" | "cleared" | "ended" | "model" | "moved" | "sandboxed" | "supervised" | "woke";
   summary: string | null;
   type: "lifecycle";
 }
@@ -1123,6 +1125,20 @@ export interface SetPermissions {
   tools?: {
     [k: string]: PermissionMode1 | null;
   };
+}
+/**
+ * Change a session's model (`spec.model`): saved in its spec. A running worker whose backend changes it live
+ * (`Hello.sets_model`: claude-sdk) takes it at its next turn; any other restarts, at once when idle, else when its
+ * turn ends. Refused for ACP sessions, whose agent picks its own model.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "SetModel".
+ */
+export interface SetModel {
+  id?: string;
+  model: string;
+  op: "set_model";
+  session: string;
 }
 /**
  * Change a native session's sandbox (`NativeSpec.sandbox`; None turns it off): saved in its spec, and a

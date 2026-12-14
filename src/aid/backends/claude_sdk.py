@@ -89,7 +89,7 @@ STOP_GRACE: Final = 5.0
 """Seconds a process has to exit on closed stdin when the session stops, before aid kills it."""
 
 CONTROL_TIMEOUT: Final = 30.0
-"""Seconds a control request aid waits on (`apply_flag_settings`) has for its answer."""
+"""Seconds a control request aid waits on (`set_model`, `apply_flag_settings`) has for its answer."""
 
 SDK_OPTIONS: Final = [
     PermissionChoice(option_id="allow", name="Yes", kind="allow_once"),
@@ -380,7 +380,9 @@ class _Claude:
 
     process: Process
     flags: list[str]
-    """Its argv without `--resume`: a change means a new process."""
+    """Its argv without `--resume` and `--model`: a change means a new process."""
+    model: str
+    """The model it runs: `--model` at start, then each `set_model` it took."""
     stdin_lock: anyio.Lock = field(default_factory=anyio.Lock)
     """A cancel's interrupt and the turn's permission answers write from different tasks."""
     buffer: bytes = b""
@@ -694,22 +696,33 @@ class ClaudeSdkBackend:
             raise AidError("sdk_failed", f"claude exited with {code}: {tail}")
 
     async def _claude_for_turn(self) -> _Claude:
-        """The live process holding the spec's `live_rules`, or a new one resuming the session when none lives or its
-        flags changed."""
+        """The live process on the spec's model and `live_rules`, or a new one resuming the session when none lives or
+        its flags changed. A process that ends meanwhile is returned as is: the turn's first write finds it gone, and
+        the turn goes to a new process."""
         claude = await self._process()
+        if claude.model != self._spec.model:
+            answer = await claude.control({"subtype": "set_model", "model": self._spec.model})
+            if answer is None:
+                return claude
+            if answer.subtype != "success":
+                raise AidError("sdk_failed", f"claude refused the model {self._spec.model!r}: {answer.response}")
+            claude.model = self._spec.model
         rules = live_rules(self._spec)
-        if claude.rules == rules:
-            return claude
-        answer = await claude.control({"subtype": "apply_flag_settings", "settings": {"permissions": rules}})
-        if answer is None:
-            return claude  # Gone: the turn's first write finds it, and the turn goes to a new process.
-        if answer.subtype != "success":
-            raise AidError("sdk_failed", f"claude refused the permission rules: {answer.response}")
-        claude.rules = rules
+        if claude.rules != rules:
+            answer = await claude.control({"subtype": "apply_flag_settings", "settings": {"permissions": rules}})
+            if answer is None:
+                return claude
+            if answer.subtype != "success":
+                raise AidError("sdk_failed", f"claude refused the permission rules: {answer.response}")
+            claude.rules = rules
         return claude
 
+    def set_model(self, model: str) -> None:
+        self._spec = self._spec.model_copy(update={"model": model})
+
     async def _process(self) -> _Claude:
-        flags = sdk_argv(self._spec, resume=None, mcp_config=self._mcp_config)
+        # `--model` aside: `set_model` changes it on the running process.
+        flags = sdk_argv(self._spec.model_copy(update={"model": ""}), resume=None, mcp_config=self._mcp_config)
         claude = self._claude
         if (
             claude is not None
@@ -733,7 +746,7 @@ class ClaudeSdkBackend:
             process = await anyio.open_process(argv, cwd=self._spec.cwd, env=env, stderr=stderr.wrapped)
         finally:
             await stderr.aclose()
-        self._claude = claude = _Claude(process=process, flags=flags)
+        self._claude = claude = _Claude(process=process, flags=flags, model=self._spec.model)
         self._tg.start_soon(self._read, claude)
         log.info("sdk_process_started", pid=process.pid, resume=self._started.agent_session)
         return claude

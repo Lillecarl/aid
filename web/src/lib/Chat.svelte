@@ -38,6 +38,7 @@
     compacted: "Context compacted",
     cleared: "Context cleared: a new session follows",
     ended: "Claude exited",
+    model: "Model changed",
     moved: "Working directory changed",
     sandboxed: "Sandbox changed",
     supervised: "Supervisor changed",

@@ -397,6 +397,12 @@ def _parser() -> argparse.ArgumentParser:
     box.add_argument("--no-network", action="store_true", help="cut the sandbox off the network")
     box.add_argument("--writable", action="append", default=[], metavar="PATH", help="absolute; repeatable")
 
+    set_model = sub.add_parser(
+        "model", help="change a session's model: claude-sdk at its next turn, native by a restart"
+    )
+    set_model.add_argument("name")
+    set_model.add_argument("model", help="claude-sdk: Claude Code's name for it; native: provider/model")
+
     tag = sub.add_parser("tag", help="show a session's tags, or set and remove some")
     tag.add_argument("name")
     tag.add_argument("tags", nargs="*", metavar="KEY=VALUE", help="KEY= removes the tag; tags not named stay")
@@ -889,6 +895,8 @@ async def _client_command(args: argparse.Namespace) -> None:
             case "sandbox":
                 chosen = None if args.off else Sandbox(network=not args.no_network, writable=args.writable)
                 await client.session(args.name).set_sandbox(chosen)
+            case "model":
+                await client.session(args.name).set_model(args.model)
             case "tag":
                 session = client.session(args.name)
                 if args.tags:

@@ -89,6 +89,7 @@ from aid.protocol import (
     SessionTool,
     SetAttention,
     SetHidden,
+    SetModel,
     SetPermissions,
     SetSandbox,
     SetSupervisor,
@@ -190,6 +191,8 @@ class _Session:
     """Set when `inbox` gains a message, for a running native turn waiting on it (`ReceiveMessages`)."""
     steers: bool = False
     """The running worker's backend takes messages mid-turn by `Steer` (its Hello)."""
+    sets_model: bool = False
+    """The running worker's backend changes its model live (its Hello); else a `SetModel` restarts it."""
     dispatch: anyio.Lock = field(default_factory=anyio.Lock)
     """One inbox claim open at a time: a steer holds it until the worker answers, a wake until it sends."""
     started: Started | None = None
@@ -954,6 +957,14 @@ class Daemon:
             case SetSandbox():
                 await self._set_sandbox(self._session(request.session), request.sandbox)
                 return Done(id=request.id)
+            case SetModel():
+                session = self._session(request.session)
+                await self._set_model(session, request.model)
+                if not (session.running and session.sets_model):
+                    return Done(id=request.id)
+                self._routes[request.id] = _Route(client, session.name)
+                await self._send_worker(session, request)
+                return None
             case SetSupervisor():
                 await self._set_supervisor(self._session(request.session), request.supervisor)
                 return Done(id=request.id)
@@ -1501,6 +1512,20 @@ class Daemon:
             session.restart_pending = True
             await self._settle_restart(session)
 
+    async def _set_model(self, session: _Session, model: str) -> None:
+        if isinstance(session.spec, AcpSpec):
+            raise AidError("unsupported", f"{session.name!r} runs an ACP agent, which picks its own model")
+        async with session.spec_lock:
+            spec = session.spec.model_copy(update={"model": model})
+            await (anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE).write_bytes(
+                AgentSpecAdapter.dump_json(spec)
+            )
+            session.spec = spec
+        await session.history.append(Lifecycle(event="model", detail=model), uuid.uuid4().hex)
+        if session.running and not session.sets_model:
+            session.restart_pending = True
+            await self._settle_restart(session)
+
     async def _set_supervisor(self, session: _Session, supervisor: str | None) -> None:
         async with session.spec_lock:
             spec = session.spec.model_copy(update={"supervisor": supervisor})
@@ -1699,7 +1724,7 @@ class Daemon:
             if session.handle is handle:
                 session.handle = None
                 session.peer = None
-                session.steers = False
+                session.steers = session.sets_model = False
             for waiter in self._waiting.values():
                 if waiter.session == session.name:
                     waiter.answered.set()
@@ -1787,6 +1812,7 @@ class Daemon:
                         session.peer = peer.bytes
                         session.started = reply.started
                         session.steers = reply.steers
+                        session.sets_model = reply.sets_model
                         if reply.tools:
                             session.tools = reply.tools  # Before `ready`: whoever waits on it reads them.
                         session.ready.set()

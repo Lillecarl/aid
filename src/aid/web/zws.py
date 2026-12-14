@@ -51,6 +51,7 @@ from aid.protocol import (
     PersonMessage,
     Prompt,
     SetHidden,
+    SetModel,
     SetPermissions,
     SetSandbox,
     SetSupervisor,
@@ -102,6 +103,7 @@ type PageRequest = Annotated[
     | CompactSession
     | AnswerPermission
     | SetPermissions
+    | SetModel
     | SetSandbox
     | SetSupervisor
     | SetTags

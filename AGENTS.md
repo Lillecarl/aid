@@ -373,7 +373,10 @@ on reusable decisions and current boundaries; put long investigations and dated 
   named like a bundled one in an earlier tier shadows it: the example agent is `examples/deepseek_agent`.
 - `NativeSpec.model` (`provider/model`) runs the agent on another model (`session_agent`); the agent's
   `model_settings` follow only within one provider, `NativeSpec.model_settings` go over them. `aid new-py --model`,
-  the create form's picker.
+  the create form's picker. `SetModel` (op `set_model`; control, page Permissions tab, `aid model`, plugin
+  `manage`; never agents, #85) changes a native or claude-sdk spec's model later and records `Lifecycle(model)`:
+  a worker whose Hello says `sets_model` (claude-sdk: `set_model` control request before its next turn's user
+  line, measured 2.1.346) takes it live; a native worker restarts as for `SetSandbox`; ACP `unsupported`.
 - `src/aid/mcp.py` — a spec's `mcp_servers` as ACP `session/new` params and as Claude Code `--mcp-config` JSON,
   plus the built-in `aid` server (`session_servers`). claude-agent-acp restarts its query when `session/load` gets
   servers other than `session/new` did.

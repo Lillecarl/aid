@@ -420,6 +420,16 @@ class SetPermissions(_Request):
     tools: dict[str, PermissionMode | None] = Field(default_factory=dict[str, PermissionMode | None])
 
 
+class SetModel(_Request):
+    """Change a session's model (`spec.model`): saved in its spec. A running worker whose backend changes it live
+    (`Hello.sets_model`: claude-sdk) takes it at its next turn; any other restarts, at once when idle, else when its
+    turn ends. Refused for ACP sessions, whose agent picks its own model."""
+
+    op: Literal["set_model"] = "set_model"
+    session: str
+    model: Annotated[str, Field(pattern=r"^\S+$")]
+
+
 class GetLive(_Request):
     """The `usertee` output the daemon still holds for a session, as a `LiveChunk`: the newest characters of the
     turn it last came in. Never recorded, so gone with the daemon."""
@@ -623,6 +633,7 @@ type Request = Annotated[
     | ReceiveMessages
     | AnswerPermission
     | SetPermissions
+    | SetModel
     | AddPlugin
     | ListPlugins
     | RemovePlugin
@@ -919,14 +930,15 @@ class Started(_Message):
 
 class Lifecycle(_Message):
     """Something happened to the agent's session outside a prompt: it compacted its context, the session moved
-    directory, it changed its sandbox, or the engine started a turn by itself (`woke`, that turn's first entry)."""
+    directory, it changed its sandbox or model, or the engine started a turn by itself (`woke`, that turn's first
+    entry)."""
 
     type: Literal["lifecycle"] = "lifecycle"
-    event: Literal["compacted", "cleared", "ended", "moved", "sandboxed", "supervised", "woke"]
+    event: Literal["compacted", "cleared", "ended", "model", "moved", "sandboxed", "supervised", "woke"]
     detail: str | None = None
     """Why: `manual` or `auto` for a compaction; Claude's exit reason for an end; the new working directory for a
-    move (`ChangeDirectory`); the new sandbox, or `off`, for `SetSandbox`; the new supervisor, or `off`, for
-    `SetSupervisor`; what the engine said woke it, if anything, for `woke`."""
+    move (`ChangeDirectory`); the new sandbox, or `off`, for `SetSandbox`; the new model for `SetModel`; the new
+    supervisor, or `off`, for `SetSupervisor`; what the engine said woke it, if anything, for `woke`."""
     summary: str | None = None
     """A compaction's summary: what the agent keeps of the conversation before it."""
 
@@ -1184,6 +1196,8 @@ class Hello(_Message):
     """The agent's tools, for backends that know them at start (native). Empty keeps what the daemon holds."""
     steers: bool = False
     """The backend takes interrupting messages into a running turn when the daemon sends them (`Steer`)."""
+    sets_model: bool = False
+    """The backend changes its model live on `SetModel`, with no restart."""
 
 
 class ToolsReported(_Message):

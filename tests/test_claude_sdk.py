@@ -85,14 +85,15 @@ QUESTION_LINE: Final = json.dumps(
 
 FAKE_CLAUDE = """\
 #!/bin/sh
-# apply_flag_settings, answered whenever it comes as claude 2.1.346 answers it; every other line reaches the modes.
+# apply_flag_settings and set_model, answered whenever they come as claude 2.1.346 answers them; every other line
+# reaches the modes.
 if [ -z "$FAKE_FILTERED" ]; then
   fifo="$FAKE_CLAUDE_STDIN.$$.fifo"; mkfifo "$fifo"
   exec 3>&1 4<&0  # 4: sh gives a background list /dev/null as stdin unless it names one
   (
     while IFS= read -r line; do
       case "$line" in
-        *'"apply_flag_settings"'*)
+        *'"apply_flag_settings"'*|*'"set_model"'*)
           echo "$line" >> "$FAKE_CLAUDE_STDIN"
           id=$(echo "$line" | grep -o '"request_id": *"[^"]*"' | cut -d'"' -f4)
           echo '{"type":"control_response","response":{"subtype":"'"${FAKE_APPLY:-success}"'","request_id":"'$id'"}}' >&3 ;;
@@ -736,6 +737,27 @@ async def test_an_allow_or_ask_change_applies_without_a_restart(
         await backend.prompt("four", emit)
     assert len(argv_log.read_text().splitlines()) == 1
     assert applied(stdin_log) == [{"allow": ["Edit"], "ask": ["Bash"]}, {"allow": ["Edit"], "ask": []}]
+
+
+async def test_a_new_model_applies_without_a_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#85: `set_model` on the running process before the next turn's user line; a new process starts on the
+    spec's model, so it needs none."""
+    fake, argv_log, stdin_log = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "persist")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    emit = nothing_emitted()
+    async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+        await backend.prompt("one", emit)
+        backend.set_model("haiku")
+        await backend.prompt("two", emit)
+        await backend.prompt("three", emit)
+    assert len(argv_log.read_text().splitlines()) == 1
+    assert "--model opus" in argv_log.read_text()
+    lines = [json.loads(line) for line in stdin_log.read_text().splitlines() if line.startswith("{")]
+    kinds = [line.get("request", {}).get("subtype", line["type"]) for line in lines]
+    assert [k for k in kinds if k != "remote_control"] == ["user", "set_model", "user", "user"]
+    assert [line["request"]["model"] for line in lines if "set_model" in json.dumps(line)] == ["haiku"]
 
 
 async def test_refused_rules_fail_the_turn_before_it_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

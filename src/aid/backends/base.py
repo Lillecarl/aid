@@ -65,6 +65,15 @@ class SteerBackend(Backend, Protocol):
 
 
 @runtime_checkable
+class ModelBackend(Backend, Protocol):
+    """A backend that changes its model live (`SetModel`), with no restart."""
+
+    def set_model(self, model: str) -> None:
+        """Run on `model` from the next turn on."""
+        ...
+
+
+@runtime_checkable
 class WakingBackend(Backend, Protocol):
     """A backend whose engine starts turns by itself, such as Claude Code when a background task ends."""
 

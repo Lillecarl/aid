@@ -23,6 +23,7 @@ import zmq.asyncio
 from aid.backends import open_backend
 from aid.backends.base import (
     CompactionBackend,
+    ModelBackend,
     PermissionBackend,
     SteerBackend,
     ToolPolicyBackend,
@@ -43,6 +44,7 @@ from aid.protocol import (
     Notify,
     Observed,
     Prompt,
+    SetModel,
     SetPermissions,
     StartFailed,
     Steer,
@@ -118,7 +120,12 @@ async def serve(
             worker = _Worker(sock, backend, tg)
             worker.reported = backend.session_tools() if isinstance(backend, ToolPolicyBackend) else []
             await worker.send(
-                Hello(started=backend.started(), tools=worker.reported, steers=isinstance(backend, SteerBackend))
+                Hello(
+                    started=backend.started(),
+                    tools=worker.reported,
+                    steers=isinstance(backend, SteerBackend),
+                    sets_model=isinstance(backend, ModelBackend),
+                )
             )
             tg.start_soon(worker.serve_usertee, hook_sock)
             if isinstance(backend, WatchBackend):
@@ -237,6 +244,11 @@ class _Worker:
                     # its next start, if ever.
                     if isinstance(self._backend, ToolPolicyBackend):
                         self._backend.set_permissions(request.default, request.tools)
+                    await self.send(Done(id=request.id))
+                case SetModel():
+                    # The daemon sends it only to a backend whose Hello said it changes models live.
+                    if isinstance(self._backend, ModelBackend):
+                        self._backend.set_model(request.model)
                     await self.send(Done(id=request.id))
                 case StopSession():
                     await self._backend.cancel()

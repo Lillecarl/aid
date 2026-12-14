@@ -31,6 +31,13 @@
 
   const setSupervisor = (supervisor: string) => change(() => api.setSupervisor(name, supervisor || null));
 
+  let model = $state("");
+  const saveModel = () =>
+    change(async () => {
+      await api.setModel(name, model.trim());
+      model = "";
+    });
+
   const groups = $derived.by(() => {
     const byGroup = new Map<string, ToolMode[]>();
     for (const tool of status?.tools ?? []) byGroup.set(tool.group, [...(byGroup.get(tool.group) ?? []), tool]);
@@ -130,6 +137,26 @@
     </select>
     <span class="muted">reviews each turn end, and answers tools in supervisor and ask_supervisor mode</span>
   </label>
+  {#if status.kind !== "acp"}
+    <form class="supervisor" data-testid="model" onsubmit={(e) => (e.preventDefault(), saveModel())}>
+      <label>
+        Model
+        <input
+          bind:value={model}
+          placeholder={status.model ?? (status.kind === "native" ? "provider/model" : "opus, sonnet, haiku, …")}
+          data-testid="model-input"
+        />
+      </label>
+      <button type="submit" disabled={busy || model.trim() === "" || /\s/.test(model.trim())} data-testid="model-save"
+        >Change model</button
+      >
+      <span class="muted"
+        >{status.kind === "native"
+          ? "restarts the worker, when its turn ends if one runs"
+          : "Claude takes it at its next turn, without a restart"}</span
+      >
+    </form>
+  {/if}
   {#if status.kind === "native"}
     <fieldset data-testid="sandbox">
       <legend>
