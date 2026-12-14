@@ -853,15 +853,15 @@ export interface Started {
   type: "started";
 }
 /**
- * Something happened to the agent's session outside a turn: it compacted its context, the session moved
- * directory, or it changed its sandbox.
+ * Something happened to the agent's session outside a prompt: it compacted its context, the session moved
+ * directory, it changed its sandbox, or the engine started a turn by itself (`woke`, that turn's first entry).
  *
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "Lifecycle".
  */
 export interface Lifecycle {
   detail: string | null;
-  event: "compacted" | "cleared" | "ended" | "moved" | "sandboxed" | "supervised";
+  event: "compacted" | "cleared" | "ended" | "moved" | "sandboxed" | "supervised" | "woke";
   summary: string | null;
   type: "lifecycle";
 }

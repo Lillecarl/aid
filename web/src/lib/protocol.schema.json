@@ -1271,7 +1271,7 @@
     "JsonValue": {},
     "Lifecycle": {
       "additionalProperties": false,
-      "description": "Something happened to the agent's session outside a turn: it compacted its context, the session moved\ndirectory, or it changed its sandbox.",
+      "description": "Something happened to the agent's session outside a prompt: it compacted its context, the session moved\ndirectory, it changed its sandbox, or the engine started a turn by itself (`woke`, that turn's first entry).",
       "properties": {
         "detail": {
           "anyOf": [
@@ -1291,7 +1291,8 @@
             "ended",
             "moved",
             "sandboxed",
-            "supervised"
+            "supervised",
+            "woke"
           ],
           "type": "string"
         },

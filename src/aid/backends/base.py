@@ -14,6 +14,12 @@ if TYPE_CHECKING:
 type Emit = Callable[[SessionEvent], Awaitable[None]]
 type Notifier = Callable[[str, str], Awaitable[None]]
 """Tells the daemon a watch on one of the session's background tasks fired: its task id, and the report."""
+type TurnReader = Callable[[Emit], Awaitable[Output]]
+"""Reads a turn the engine started by itself to its end, emitting its events as a prompt does."""
+type Waker = Callable[[str | None, Callable[[], bool], TurnReader], Awaitable[None]]
+"""Asks the worker to open a turn for one the engine started (what woke it, a claim, its reader): now, or once its
+running turn ends. It opens the turn only if the claim, called just before, says True: a prompt may take it
+first."""
 
 
 class Backend(Protocol):
@@ -56,6 +62,14 @@ class SteerBackend(Backend, Protocol):
         """Give the running turn `text`. True means the engine will act on it, in this turn or one the same prompt
         reads to its end; False means nothing was sent, and the messages wait for the turn's end."""
         ...
+
+
+@runtime_checkable
+class WakingBackend(Backend, Protocol):
+    """A backend whose engine starts turns by itself, such as Claude Code when a background task ends."""
+
+    woke: Waker | None
+    """Set by the worker. Unset, an engine's own turn waits for the next prompt, which reads it."""
 
 
 @runtime_checkable

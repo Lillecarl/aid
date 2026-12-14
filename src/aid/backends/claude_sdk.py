@@ -1,7 +1,9 @@
 """Backend driving `claude -p` directly over NDJSON, so sessions get Remote Control.
 
-One process serves every turn of the session: a prompt writes its user line and
-handles NDJSON lines as they arrive until that turn's `result` line. The first
+One process serves every turn of the session, and one task reads its stdout for
+its whole life, handing each line to the turn it belongs to: a prompt's, from its
+user line to its turn's `result`, or a turn Claude Code started by itself (a
+background task ended), which the worker opens as a turn of its own. The first
 turn of a process also enables Remote Control. A process starts on the first
 prompt, and again with `--resume` when it died or its permission flags changed.
 `can_use_tool` prompts answer through the session permission flow, and the
@@ -18,6 +20,7 @@ import os
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Final
 
 import anyio
@@ -49,9 +52,9 @@ from aid.transcript import TranscriptEntry, items_from_entry
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 
-    from anyio.abc import Process
+    from anyio.abc import Process, TaskGroup
 
-    from aid.backends.base import Emit
+    from aid.backends.base import Emit, Waker
     from aid.spec import ClaudeSdkSpec
 
 log = structlog.get_logger(__name__)
@@ -137,6 +140,15 @@ class _SdkLine(TranscriptEntry):
     command_uuid: str = ""
     """A `command_lifecycle` line's user message, by the uuid aid gave it."""
     state: str = ""
+    summary: str = ""
+    """A `task_notification`'s line about the task that ended."""
+
+
+def _opens_turn(message: _SdkLine) -> bool:
+    """Whether a line outside any turn means Claude started one. Between turns come only `command_lifecycle` and
+    `system` task lines (`task_updated`, `task_notification`, `background_tasks_changed`); a turn Claude starts
+    begins with `system init`, as a prompt's does (measured 2.1.346, every line between two turns logged)."""
+    return message.type == "system" and message.subtype == "init"
 
 
 def sdk_argv(spec: ClaudeSdkSpec, *, resume: str | None, mcp_config: str | None = None) -> list[str]:
@@ -190,6 +202,8 @@ class _Claude:
     each is terminal, and a running turn may take more."""
     commands: dict[str, str] = field(default_factory=dict[str, str])
     """The running aid turn's user messages, by uuid: the last lifecycle state each reached."""
+    eof: anyio.Event = field(default_factory=anyio.Event)
+    """Its stdout ended: the process exited, or is about to."""
 
     def settled(self) -> bool:
         """Whether no user message aid wrote can start another Claude turn."""
@@ -226,7 +240,7 @@ class _Claude:
         while b"\n" not in self.buffer:
             try:
                 piece = await self.process.stdout.receive()
-            except anyio.EndOfStream:
+            except anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError:
                 rest, self.buffer = self.buffer, b""
                 return rest.decode(errors="replace") if rest.strip() else None
             self.buffer += piece
@@ -234,17 +248,47 @@ class _Claude:
         return raw.decode(errors="replace")
 
 
+@dataclass
+class _Sink:
+    """One turn the reader hands lines to: a prompt's, or one Claude started by itself."""
+
+    claude: _Claude
+    emit: Emit | None = None
+    chunks: list[str] = field(default_factory=list[str])
+    claimed: bool = False
+    """A reader of the turn is decided: a prompt, or the worker's turn for Claude's own. Whichever claims first."""
+    attached: anyio.Event = field(default_factory=anyio.Event)
+    """That reader holds it: lines wait for that."""
+    began: anyio.Event = field(default_factory=anyio.Event)
+    """A line reached it, or the process ended."""
+    lined: bool = False
+    done: anyio.Event = field(default_factory=anyio.Event)
+    reason: str | None = None
+    """The latest `result`'s stop reason. The turn ends at one once every message aid wrote is terminal."""
+    eof: bool = False
+    error: Exception | None = None
+
+
 class ClaudeSdkBackend:
-    """One SDK session: one long-lived `claude -p` process, each prompt read to its turn's `result` line."""
+    """One SDK session: one long-lived `claude -p` process, its stdout read for its life, turn by turn."""
 
     def __init__(
         self,
         spec: ClaudeSdkSpec,
         state_dir: anyio.Path,
         started: Started,
+        tg: TaskGroup,
         mcp_config: str | None = None,
     ) -> None:
         self._spec = spec
+        self._tg = tg
+        self.woke: Waker | None = None
+        self._sink: _Sink | None = None
+        """The turn the reader hands lines to; None between turns."""
+        self._woke_by: str | None = None
+        """The latest `task_notification` between turns: what woke Claude, for the turn it starts."""
+        self._held: list[_SdkLine] = []
+        """`control_response` lines between turns, for the next turn to handle."""
         self._id_file = state_dir / SESSION_ID_FILE
         self._stderr_file = state_dir / STDERR_FILE
         self._started = started
@@ -284,49 +328,38 @@ class ClaudeSdkBackend:
 
     async def prompt(self, text: str, emit: Emit, attachments: Sequence[bytes] = ()) -> Output:
         refuse_attachments("claude-sdk", attachments)
-        chunks: list[str] = []
+        return await self._read_turn(emit, text=text)
+
+    async def _read_own(self, sink: _Sink, emit: Emit) -> Output:
+        """The worker's reader of a turn Claude started by itself."""
+        return await self._read_turn(emit, sink=sink)
+
+    async def _read_turn(self, emit: Emit, *, text: str | None = None, sink: _Sink | None = None) -> Output:
+        """Wait for a turn's end while the reader hands it lines: a prompt's (`text`, written here) or Claude's own
+        (`sink`, opened by the reader)."""
         stop_reason: str | None = None
         self._interrupted = False
         self._interrupting = False
         self._turn = scope = anyio.CancelScope()
         try:
             with scope:
-                claude, line = await self._begin_turn(text)
-
-                async def respond(request_id: str, allow: bool) -> None:
-                    behavior: dict[str, JsonValue] = (
-                        {"behavior": "allow"} if allow else {"behavior": "deny", "message": "Refused in aid."}
-                    )
-                    await claude.send(
-                        {
-                            "type": "control_response",
-                            "response": {"subtype": "success", "request_id": request_id, "response": behavior},
-                        }
-                    )
-
-                # A turn ends at a `result` once every message aid wrote is terminal: one that came too late for
-                # the last model request runs as another Claude turn, read here as part of this one.
-                reason: str | None = None
-                while True:
-                    if (got := await self._handle_line(line, emit, chunks, respond)) is not None:
-                        reason = got
-                        if self._interrupting:
-                            # Interrupted: what still runs is messages it took, which get their full time.
-                            self._interrupting = False
-                            scope.deadline = math.inf
-                    if reason is not None and claude.settled():
-                        stop_reason = reason
-                        break
-                    next_line = await claude.line()
-                    if next_line is None:
-                        # An exit with no `result`: a clean one ends the turn, any other fails it.
-                        await self._ended(claude)
-                        stop_reason = reason or "end_turn"
-                        break
-                    line = next_line
+                if sink is None:
+                    sink = await self._begin_turn(text or "", emit)
+                else:
+                    sink.emit = emit
+                    sink.attached.set()
+                await sink.done.wait()
+                if sink.error is not None:
+                    raise sink.error
+                if sink.eof:
+                    # An exit before the turn's end: a clean one ends the turn, any other fails it.
+                    await self._ended(sink.claude)
+                stop_reason = sink.reason or "end_turn"
         finally:
             self._turn = None
             self._waits.cancel_all()
+            if sink is not None and self._sink is sink:
+                self._sink = None
             if stop_reason is None:
                 # Mid-turn and abandoned (an error, the worker's cancellation, an interrupt past its grace): what
                 # the process would print next is unknown, so the next turn resumes in a new one.
@@ -334,7 +367,7 @@ class ClaudeSdkBackend:
         if self._interrupted:
             stop_reason = "cancelled"
         self._interrupting = False
-        return Output(output="".join(chunks), stop_reason=stop_reason or "cancelled")
+        return Output(output="".join(sink.chunks) if sink else "", stop_reason=stop_reason or "cancelled")
 
     async def cancel(self) -> None:
         """Interrupt the running turn: Claude withdraws its pending asks (`control_cancel_request`) and ends the turn
@@ -369,18 +402,24 @@ class ClaudeSdkBackend:
     async def aclose(self) -> None:
         await self._stop(kill=False)
 
-    async def _begin_turn(self, text: str) -> tuple[_Claude, str]:
-        """Send the turn's user line and read the turn's first line: `system init` (2.1.330), or the message's
-        `command_lifecycle` `queued` (2.1.346). The last turn read through its own lifecycle lines, so none is stale.
+    async def _begin_turn(self, text: str, emit: Emit) -> _Sink:
+        """Send the turn's user line and wait for the turn's first line: `system init` (2.1.330), or the message's
+        `command_lifecycle` `queued` (2.1.346). A turn Claude started that the worker has not opened yet becomes
+        this prompt's: Claude joins the message to it (measured 2.1.346).
 
-        A process that served earlier turns may have died idle, unseen until now: EOF or a broken pipe before that
-        first line means the turn never began, so it goes once more to a new process resuming the session."""
+        A process may die unseen between its EOF and this write: EOF before that first line means the turn never
+        began, so it goes once more to a new process resuming the session."""
         for _ in range(2):
             claude = await self._claude_for_turn()
             served = claude.turns > 0
             claude.turns += 1
-            claude.commands.clear()
-            first: str | None = None
+            sink = self._sink
+            if sink is None or sink.claude is not claude or sink.claimed:
+                claude.commands.clear()
+                sink = self._sink = _Sink(claude=claude)
+            sink.claimed = True
+            sink.emit = emit
+            sink.attached.set()
             with contextlib.suppress(OSError, anyio.BrokenResourceError, anyio.ClosedResourceError):
                 await claude.send_user(text)
                 if not claude.remote_sent:
@@ -393,9 +432,10 @@ class ClaudeSdkBackend:
                             "request_id": self._rc_id,
                         }
                     )
-                first = await claude.line()
-            if first is not None:
-                return claude, first
+            await sink.began.wait()
+            if sink.lined:
+                return sink
+            self._sink = None
             if not served:
                 await self._ended(claude)
                 raise AidError("sdk_failed", "claude exited before the turn began")
@@ -414,7 +454,12 @@ class ClaudeSdkBackend:
         """The live process, or a new one resuming the session when none lives or its flags changed."""
         flags = sdk_argv(self._spec, resume=None, mcp_config=self._mcp_config)
         claude = self._claude
-        if claude is not None and claude.process.returncode is None and claude.flags == flags:
+        if (
+            claude is not None
+            and claude.process.returncode is None
+            and not claude.eof.is_set()
+            and claude.flags == flags
+        ):
             return claude
         await self._stop(kill=claude is not None and claude.process.returncode is None)
         argv = sdk_argv(self._spec, resume=self._started.agent_session, mcp_config=self._mcp_config)
@@ -424,15 +469,98 @@ class ClaudeSdkBackend:
             process = await anyio.open_process(argv, cwd=self._spec.cwd, env=env, stderr=stderr.wrapped)
         finally:
             await stderr.aclose()
-        self._claude = _Claude(process=process, flags=flags)
+        self._claude = claude = _Claude(process=process, flags=flags)
+        self._tg.start_soon(self._read, claude)
         log.info("sdk_process_started", pid=process.pid, resume=self._started.agent_session)
-        return self._claude
+        return claude
+
+    async def _read(self, claude: _Claude) -> None:
+        """The process's stdout, for its life. A line's handling that fails fails its turn, not the reader."""
+        try:
+            while (line := await claude.line()) is not None:
+                if claude is self._claude:
+                    await self._route(claude, line)
+        finally:
+            claude.eof.set()
+            if (sink := self._sink) is not None and sink.claude is claude:
+                sink.eof = True
+                self._finish(sink)
+
+    def _finish(self, sink: _Sink) -> None:
+        if self._sink is sink:
+            self._sink = None
+        sink.began.set()
+        sink.done.set()
+
+    async def _route(self, claude: _Claude, line: str) -> None:
+        """Hand one line to its turn, opening one for Claude's own when none runs."""
+        if not line.strip():
+            return
+        try:
+            message = _SdkLine.model_validate_json(line)
+        except ValidationError:
+            log.warning("sdk_malformed_line", line=line[:200])
+            return
+        sink = self._sink
+        if sink is None or sink.claude is not claude:
+            if message.type == "system" and message.subtype == "task_notification" and message.summary:
+                self._woke_by = message.summary
+            if message.type == "control_response":
+                self._held.append(message)  # A Remote Control answer late for its turn: the next one emits it.
+            if not _opens_turn(message):
+                if message.type not in ("system", "command_lifecycle", "control_response"):
+                    log.info("sdk_line_between_turns", type=message.type, subtype=message.subtype)
+                return
+            sink = await self._own_turn(claude)
+        await sink.attached.wait()
+        if sink.done.is_set():
+            return  # Its process was stopped before any reader took it.
+        sink.lined = True
+        sink.began.set()
+        held, self._held = self._held, []
+        try:
+            for each in [*held, message]:
+                reason = await self._handle_line(each, sink)
+        except Exception as error:
+            log.exception("sdk_line_failed", type=message.type)
+            sink.error = error
+            self._finish(sink)
+            return
+        if reason is not None:
+            sink.reason = reason
+            if self._interrupting and self._turn is not None:
+                # Interrupted: what still runs is messages it took, which get their full time.
+                self._interrupting = False
+                self._turn.deadline = math.inf
+        if sink.reason is not None and claude.settled():
+            self._finish(sink)
+
+    async def _own_turn(self, claude: _Claude) -> _Sink:
+        """A turn Claude started by itself: the worker opens it, or a prompt about to start takes it."""
+        claude.commands.clear()
+        sink = self._sink = _Sink(claude=claude)
+        woke_by, self._woke_by = self._woke_by, None
+
+        def claim() -> bool:
+            taken, sink.claimed = sink.claimed, True
+            return not taken
+
+        if self.woke is not None:
+            try:
+                await self.woke(woke_by, claim, partial(self._read_own, sink))
+            except Exception:
+                log.exception("sdk_woke_failed")
+        return sink
 
     async def _stop(self, *, kill: bool) -> None:
         """End the process: closed stdin lets Claude exit 0, `kill` or `STOP_GRACE` past that kills it."""
         claude, self._claude, self._rc_id = self._claude, None, None
         if claude is None:
             return
+        if (sink := self._sink) is not None and sink.claude is claude:
+            sink.eof = True
+            sink.attached.set()  # A reader parked on a turn nobody took moves on, and sees it done.
+            self._finish(sink)
         process = claude.process
         with anyio.CancelScope(shield=True):
             if kill:
@@ -458,21 +586,23 @@ class ClaudeSdkBackend:
     ) -> bool:
         return self._waits.answer(request_id, option_id, plugin, text, supervisor)
 
-    async def _handle_line(
-        self,
-        line: str,
-        emit: Emit,
-        chunks: list[str],
-        respond: Callable[[str, bool], Awaitable[None]],
-    ) -> str | None:
-        """Handle one NDJSON line as it arrives; returns a new stop reason for a result line, else None."""
-        if not line.strip():
-            return None
-        try:
-            message = _SdkLine.model_validate_json(line)
-        except ValidationError:
-            log.warning("sdk_malformed_line", line=line[:200])
-            return None
+    async def _handle_line(self, message: _SdkLine, sink: _Sink) -> str | None:
+        """Handle one NDJSON line of `sink`'s turn; returns a new stop reason for a result line, else None."""
+        if sink.emit is None:
+            raise RuntimeError("a turn's line before its reader took it")
+        emit, chunks, claude = sink.emit, sink.chunks, sink.claude
+
+        async def respond(request_id: str, allow: bool) -> None:
+            behavior: dict[str, JsonValue] = (
+                {"behavior": "allow"} if allow else {"behavior": "deny", "message": "Refused in aid."}
+            )
+            await claude.send(
+                {
+                    "type": "control_response",
+                    "response": {"subtype": "success", "request_id": request_id, "response": behavior},
+                }
+            )
+
         match message.type:
             case "system" if message.subtype == "init":
                 if message.session_id:
@@ -520,8 +650,7 @@ class ClaudeSdkBackend:
                     await self._answer_tool(message.request_id, message.request, emit, respond)
                 return None
             case "command_lifecycle":
-                claude = self._claude
-                if claude is not None and message.command_uuid in claude.commands:
+                if message.command_uuid in claude.commands:
                     claude.lifecycle = True
                     claude.commands[message.command_uuid] = message.state
                 return None
@@ -620,8 +749,10 @@ async def open_sdk(spec: ClaudeSdkSpec, state_dir: anyio.Path) -> AsyncGenerator
         mcp_file = state_dir / MCP_CONFIG_FILE
         await write_private(mcp_file, json.dumps(claude_config(servers)), 0o600)
         mcp_config = str(mcp_file)
-    backend = ClaudeSdkBackend(spec, state_dir, started, mcp_config)
-    try:
-        yield backend
-    finally:
-        await backend.aclose()
+    async with anyio.create_task_group() as tg:
+        backend = ClaudeSdkBackend(spec, state_dir, started, tg, mcp_config)
+        try:
+            yield backend
+        finally:
+            await backend.aclose()
+            tg.cancel_scope.cancel()

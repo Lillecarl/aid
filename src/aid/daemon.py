@@ -108,6 +108,7 @@ from aid.protocol import (
     TurnEvent,
     Usage,
     WithdrawMessage,
+    Woke,
     WorkOutput,
     decode_reply,
     decode_request,
@@ -219,6 +220,8 @@ class _Session:
     """When its history last grew."""
     work_until: float | None = None
     """While `turn` is a driver's work turn (`OpenWork`): when it expires unless renewed."""
+    woke: str | None = None
+    """A turn the engine started by itself (`Woke`) while `turn` was set: it becomes `turn` when that ends."""
 
     @property
     def running(self) -> bool:
@@ -1262,6 +1265,23 @@ class Daemon:
             session, MessageEntry(sender=f"{BACKGROUND_SENDER}{reply.task_id}", text=reply.text), uuid.uuid4().hex
         )
 
+    async def _woke(self, session: _Session, reply: Woke) -> None:
+        """The engine started a turn by itself: routed as a wake turn, which only history and watchers see. A turn
+        the daemon holds meanwhile (a prompt the busy worker refuses, a work turn) keeps the session's place until
+        it ends (`_end_turn`)."""
+        self._routes[reply.turn] = _Route(None, session.name, Recorder(session.history, reply.turn))
+        current = session.turn is None
+        if current:
+            session.turn = reply.turn
+        else:
+            session.woke = reply.turn
+        try:
+            await session.history.append(Lifecycle(event="woke", detail=reply.detail), reply.turn)
+        except OSError:
+            log.exception("record_turn_failed", session=session.name, turn=reply.turn)
+        if current:
+            await self._publish_turn(session.name, reply.turn, "started", "woke")
+
     async def _accept_message(
         self, session: _Session, message: MessageEntry, turn: str, usage: Usage | None = None
     ) -> None:
@@ -1369,10 +1389,20 @@ class Daemon:
 
     async def _end_turn(self, name: str, turn: str, reason: str) -> None:
         session = self._sessions.get(name)
-        if session is None or session.turn != turn:
+        if session is None:
+            return
+        if session.turn != turn:
+            if session.woke == turn:
+                session.woke = None  # Ended before the turn ahead of it: never started, so never ended.
             return
         await session.inbox.finish(turn)
         session.turn = None
+        if session.woke is not None:
+            # Its permission requests stay: they are the engine's turn's, which goes on.
+            session.turn, session.woke, session.work_until = session.woke, None, None
+            await self._publish_turn(name, turn, "ended", reason)
+            await self._publish_turn(name, session.turn, "started", "woke")
+            return
         session.permissions.clear()
         await self._publish_turn(name, turn, "ended", reason)
         if session.directory_request is not None and session.directory_request.approved and self._tg is not None:
@@ -1681,6 +1711,7 @@ class Daemon:
                 with contextlib.suppress(zmq.ZMQError):
                     await self._publish_turn(session.name, session.turn, "ended", "worker_exited")
                 session.turn, session.work_until = None, None
+            session.woke = None
             session.permissions.clear()
             session.attention = None
             with contextlib.suppress(zmq.ZMQError):  # Shutting down: nobody is subscribed any more.
@@ -1780,6 +1811,9 @@ class Daemon:
                 case Notify():
                     if (session := self._sessions.get(name)) is not None:
                         await self._notify(session, reply)
+                case Woke():
+                    if (session := self._sessions.get(name)) is not None:
+                        await self._woke(session, reply)
                 case Live():
                     if (session := self._sessions.get(name)) is not None:
                         await self._live(session, reply.text)
@@ -1805,6 +1839,14 @@ class Daemon:
                         # The reply tells its client the turn is over: a prompt sent on it found the turn still
                         # running while the end was being recorded.
                         await self._record(route, reply)
+                        if (
+                            isinstance(reply, Failure)
+                            and reply.code == "busy"
+                            and (session := self._sessions.get(name)) is not None
+                        ):
+                            # Sent as the engine woke by itself (`_woke`): the worker took nothing, so what the
+                            # turn claimed waits for the engine's turn to end.
+                            await session.inbox.release(reply.id)
                         reason = "done" if isinstance(reply, Done) else reply.code
                         await self._end_turn(route.session, reply.id, reason)
                         if route.client is not None:

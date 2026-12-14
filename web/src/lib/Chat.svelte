@@ -41,6 +41,7 @@
     moved: "Working directory changed",
     sandboxed: "Sandbox changed",
     supervised: "Supervisor changed",
+    woke: "Claude started a turn by itself",
   };
   type Permission = { request: PermissionRequest; decision: PermissionDecision | null };
   /** One entry of the log. `seq` is set for rows read from history; rows of a turn still streaming lack it. A

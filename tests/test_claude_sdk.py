@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from pathlib import Path
 
+    from aid.backends.base import TurnReader
     from aid.protocol import SessionEvent
 
 
@@ -84,6 +85,39 @@ case "$FAKE_CLAUDE_MODE" in
     life $p completed; life $s started; echo "$init"; say "second"
     echo '{"type":"result","subtype":"success","result":"second"}'
     life $s completed
+    n=1
+    while u=$(user) && [ -n "$u" ]; do
+      n=$((n+1)); life $u queued; life $u started; echo "$init"; say "turn$n"
+      echo '{"type":"result","subtype":"success","result":"turn'$n'"}'; life $u completed
+    done
+    exit 0 ;;
+  woke)  # a background task ends while idle, and Claude runs a turn by itself; then turns as persist (2.1.346)
+    p=$(user); life $p queued; life $p started; echo "$init"; say "started"
+    echo '{"type":"result","subtype":"success","result":"started"}'; life $p completed
+    sleep "${FAKE_WOKE_AFTER:-0.5}"  # 0: Claude's turn may begin before the worker has ended the prompt's
+    echo '{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed","summary":"Background command done"}'
+    echo "$init"
+    sleep "${FAKE_WOKE_HOLD:-0}"
+    tool='{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-1","name":"Bash","input":{"command":"sleep 9"}}]}}'
+    case "${FAKE_WOKE_DOES:-say}" in
+      say) say "woken"
+        echo '{"type":"result","subtype":"success","result":"woken","origin":{"kind":"task-notification"}}' ;;
+      ask) echo '__PERMISSION_LINE__'
+        read answer; echo "$answer" >> "$FAKE_CLAUDE_STDIN"; say "woken"
+        echo '{"type":"result","subtype":"success","result":"woken","origin":{"kind":"task-notification"}}' ;;
+      steer) echo "$tool"
+        s=$(user); life $s queued
+        echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-1","content":"slept"}]}}'
+        life $s started; say "both"
+        echo '{"type":"result","subtype":"success","result":"both","origin":{"kind":"task-notification"}}'
+        life $s completed ;;
+      stop) echo "$tool"
+        while read line; do
+          echo "$line" >> "$FAKE_CLAUDE_STDIN"
+          case "$line" in *'"interrupt"'*) break ;; esac
+        done
+        echo '{"type":"result","subtype":"error_during_execution","is_error":true}' ;;
+    esac
     n=1
     while u=$(user) && [ -n "$u" ]; do
       n=$((n+1)); life $u queued; life $u started; echo "$init"; say "turn$n"
@@ -579,6 +613,78 @@ async def test_a_late_steer_is_read_as_part_of_its_turn(tmp_path: Path, monkeypa
     assert taken
     assert (output.output, output.stop_reason) == ("firstsecond", "end_turn")
     assert after.output == "turn2"
+
+
+async def test_a_turn_claude_starts_by_itself_is_a_turn_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude runs a turn when a background task ends while the session is idle (aid#81, 2.1.346): the reader
+    asks the worker to open it, reads it to its `result`, and the next prompt's output is its own."""
+    fake, _, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "woke")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    own: list[tuple[str | None, Output, list[SessionEvent]]] = []
+    prompted: list[Output] = []
+    read_own = anyio.Event()
+
+    async def ignore(event: SessionEvent) -> None:
+        pass
+
+    with anyio.fail_after(15):
+        async with anyio.create_task_group() as tg, open_sdk(make_spec(tmp_path, fake), state) as backend:
+
+            async def woke(woke_by: str | None, claim: Callable[[], bool], read: TurnReader) -> None:
+                async def run() -> None:
+                    events: list[SessionEvent] = []
+
+                    async def emit(event: SessionEvent) -> None:
+                        events.append(event)
+
+                    own.append((woke_by, await read(emit), events))
+                    read_own.set()
+
+                assert claim()
+                tg.start_soon(run)
+
+            backend.woke = woke
+            prompted.append(await backend.prompt("one", ignore))
+            await read_own.wait()
+            prompted.append(await backend.prompt("two", ignore))
+    assert prompted == [
+        Output(output="started", stop_reason="end_turn"),
+        Output(output="turn2", stop_reason="end_turn"),
+    ]
+    assert own == [
+        ("Background command done", Output(output="woken", stop_reason="end_turn"), [TextDelta(text="woken")])
+    ]
+
+
+async def test_a_prompt_takes_a_turn_the_worker_has_not_opened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude woke while the worker was busy: a prompt that comes first reads Claude's turn, as Claude joins its
+    message to the running turn (2.1.346), and the worker's claim then fails."""
+    fake, _, _ = write_fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "woke")
+    state = anyio.Path(str(tmp_path / "state"))
+    await state.mkdir()
+    claims: list[Callable[[], bool]] = []
+    asked = anyio.Event()
+
+    async def ignore(event: SessionEvent) -> None:
+        pass
+
+    async def busy(woke_by: str | None, claim: Callable[[], bool], read: TurnReader) -> None:
+        claims.append(claim)
+        asked.set()
+
+    with anyio.fail_after(15):
+        async with open_sdk(make_spec(tmp_path, fake), state) as backend:
+            backend.woke = busy
+            await backend.prompt("one", ignore)
+            await asked.wait()
+            second = await backend.prompt("two", ignore)
+    assert second == Output(output="wokenturn2", stop_reason="end_turn")
+    assert [claim() for claim in claims] == [False]
 
 
 async def test_stop_runs_a_taken_steer_after_the_cancelled_work(

@@ -65,6 +65,38 @@ turn its interrupting messages (`Steer`) only once the process has reported a
 lifecycle line; Stop is the plain interrupt, so a taken message still gets
 its answer, as a native session's inbox does after Stop.
 
+## Turns Claude starts by itself
+
+Measured 2026-12-14, 2.1.346, Haiku (aid#81), a Bash `run_in_background`
+that ends after its turn:
+
+- While idle: `system task_updated`, `task_notification` (`summary`,
+  `status`, `output_file`), `background_tasks_changed`, then `system init`
+  and a whole turn. Its `result` has `origin` `{kind: task-notification}` and
+  `user_message_uuids` null. No `user` line carries the notification.
+- That turn asks too: a Write in it sent `can_use_tool`.
+- A prompt written while it runs: `queued`, then `started` once the running
+  tool returns; it joins the turn. That `result` has both `origin`
+  task-notification and the prompt's uuid.
+- A task that ends during a prompt's turn joins it: no extra `result`.
+
+Every line between two turns, logged raw: only `command_lifecycle` and the
+`system` task lines above. Claude's own turn begins with `system init`, as a
+prompt's does.
+
+aid reads stdout for the process's life (`_read`). A `system init` outside
+any turn opens one: the worker sends `Woke` and reads it under its own id
+(at once, or when its running turn ends), and the daemon routes it as a wake
+turn (working, streamed, Stop, steering, asks), first entry
+`Lifecycle(woke, detail=summary)`. A prompt that reaches the backend before
+the worker opened it reads it instead, and the worker's claim then fails. A
+turn the daemon holds when `Woke` arrives (a prompt the busy worker refuses,
+a work turn) keeps its place; Claude's turn follows it, and a refused prompt's
+messages wait for it. A Remote Control `control_response` between turns goes
+to the next turn. t3code also counts a Monitor event and a `ScheduleWakeup`
+as wakes without a `task_notification` line; aid opens on `system init`, so
+it needs neither.
+
 ## Permissions
 
 `--permission-mode`: acceptEdits, bypassPermissions, default, dontAsk, plan

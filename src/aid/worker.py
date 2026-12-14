@@ -26,6 +26,7 @@ from aid.backends.base import (
     PermissionBackend,
     SteerBackend,
     ToolPolicyBackend,
+    WakingBackend,
     WatchBackend,
 )
 from aid.protocol import (
@@ -47,6 +48,7 @@ from aid.protocol import (
     Steer,
     StopSession,
     ToolsReported,
+    Woke,
     decode_request,
     encode,
 )
@@ -55,10 +57,12 @@ from aid.zap import Keypair, connect_curve
 from aid_agent.attachments import decoded
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from anyio.abc import TaskGroup
     from pydantic import JsonValue
 
-    from aid.backends.base import Backend
+    from aid.backends.base import Backend, TurnReader
     from aid.protocol import HistoryItem, SessionEvent, SessionTool
     from aid.spec import AgentSpec
 
@@ -152,10 +156,14 @@ class _Worker:
         self._send_lock = anyio.Lock()
         self._busy = False
         self._turn: str | None = None
+        self._wakes: list[tuple[str | None, Callable[[], bool], TurnReader]] = []
+        """Turns the engine started while one ran: opened as it ends, unless a prompt took them."""
         self.reported: list[SessionTool] = []
         """The tools the daemon last heard of, in Hello or ToolsReported."""
         if isinstance(backend, CompactionBackend):
             backend.compacted = self._compacted
+        if isinstance(backend, WakingBackend):
+            backend.woke = self._woke
 
     async def _compacted(self, detail: str, digest: str) -> None:
         await self.record(uuid.uuid4().hex, Lifecycle(event="compacted", detail=detail, summary=digest))
@@ -171,7 +179,9 @@ class _Worker:
             except Exception:
                 log.exception("usertee_frame_dropped")
 
-    async def send(self, reply: Hello | ToolsReported | Event | Done | Failure | Observed | Notify | Live) -> None:
+    async def send(
+        self, reply: Hello | ToolsReported | Event | Done | Failure | Observed | Notify | Woke | Live
+    ) -> None:
         async with self._send_lock:
             await self._sock.send(encode(reply))
 
@@ -266,28 +276,65 @@ class _Worker:
             await self.send(Failure(id=request.id, code="compact_failed", message=f"{type(error).__name__}: {error}"))
         finally:
             self._busy = False
+        await self._freed()
+
+    async def _woke(self, detail: str | None, claim: Callable[[], bool], read: TurnReader) -> None:
+        self._wakes.append((detail, claim, read))
+        await self._open_wakes()
+
+    async def _open_wakes(self) -> None:
+        """Open the first engine-started turn no prompt took, unless a turn runs: its end calls this again. No
+        await between a turn's end and this: a prompt arriving between them would find the worker idle."""
+        while self._wakes and not self._busy:
+            detail, claim, read = self._wakes.pop(0)
+            if not claim():
+                continue
+            turn = uuid.uuid4().hex
+            self._busy = True
+            self._turn = turn
+            try:
+                await self.send(Woke(turn=turn, detail=detail))
+            except BaseException:
+                self._turn = None
+                self._busy = False
+                raise
+            self._tg.start_soon(self._run, turn, read)
 
     async def _prompt(self, request: Prompt) -> None:
+        await self._run(request.id, lambda emit: self._backend.prompt(request.text, emit, decoded(request.attachments)))
+
+    async def _run(self, turn: str, read: TurnReader) -> None:
+        """One turn, a prompt's or the engine's own: its events, then Done or Failure under `turn`."""
+
         async def emit(event: SessionEvent) -> None:
-            await self.send(Event(id=request.id, event=event))
+            await self.send(Event(id=turn, event=event))
 
         try:
-            output = await self._backend.prompt(request.text, emit, decoded(request.attachments))
+            output = await read(emit)
         except Exception as error:
-            log.exception("prompt_failed", id=request.id)
+            log.exception("prompt_failed", id=turn)
             await self._report_tools()
             if isinstance(error, AidError):
-                failure = Failure(id=request.id, code=error.code, message=error.message)
+                failure = Failure(id=turn, code=error.code, message=error.message)
             else:
-                failure = Failure(id=request.id, code="agent_error", message=f"{type(error).__name__}: {error}")
+                failure = Failure(id=turn, code="agent_error", message=f"{type(error).__name__}: {error}")
             await self.send(failure)
         else:
             await emit(output)
             await self._report_tools()
-            await self.send(Done(id=request.id))
+            await self.send(Done(id=turn))
         finally:
             self._turn = None
             self._busy = False
+        await self._freed()
+
+    async def _freed(self) -> None:
+        """The worker is free again: open what the engine started meanwhile."""
+        if self._wakes:
+            try:
+                await self._open_wakes()
+            except Exception:
+                log.exception("wake_unopened")
 
     async def _report_tools(self) -> None:
         """Before the prompt's reply, so its caller reads them in the status: a backend can learn its tools in a

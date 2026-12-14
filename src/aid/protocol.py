@@ -865,15 +865,15 @@ class Started(_Message):
 
 
 class Lifecycle(_Message):
-    """Something happened to the agent's session outside a turn: it compacted its context, the session moved
-    directory, or it changed its sandbox."""
+    """Something happened to the agent's session outside a prompt: it compacted its context, the session moved
+    directory, it changed its sandbox, or the engine started a turn by itself (`woke`, that turn's first entry)."""
 
     type: Literal["lifecycle"] = "lifecycle"
-    event: Literal["compacted", "cleared", "ended", "moved", "sandboxed", "supervised"]
+    event: Literal["compacted", "cleared", "ended", "moved", "sandboxed", "supervised", "woke"]
     detail: str | None = None
     """Why: `manual` or `auto` for a compaction; Claude's exit reason for an end; the new working directory for a
     move (`ChangeDirectory`); the new sandbox, or `off`, for `SetSandbox`; the new supervisor, or `off`, for
-    `SetSupervisor`."""
+    `SetSupervisor`; what the engine said woke it, if anything, for `woke`."""
     summary: str | None = None
     """A compaction's summary: what the agent keeps of the conversation before it."""
 
@@ -1167,6 +1167,17 @@ class Notify(_Message):
     text: str
 
 
+class Woke(_Message):
+    """From a worker, unasked: its engine started a turn by itself (Claude Code, when a background task ended).
+    The turn's events and its Done or Failure follow under `turn`, the worker's id; the daemon routes it as a wake
+    turn."""
+
+    reply: Literal["woke"] = "woke"
+    turn: str
+    detail: str | None = None
+    """What the engine said woke it, such as a background task's summary."""
+
+
 class Live(_Message):
     """From a worker, unasked: output its agent piped through `usertee`, for the daemon to show live. Never
     recorded."""
@@ -1189,7 +1200,7 @@ class Invocation(_Message):
 
 
 type Reply = Annotated[
-    Event | Done | Failure | Hello | ToolsReported | StartFailed | Observed | Notify | Live | Invocation,
+    Event | Done | Failure | Hello | ToolsReported | StartFailed | Observed | Notify | Woke | Live | Invocation,
     Field(discriminator="reply"),
 ]
 

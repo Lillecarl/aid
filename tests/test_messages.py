@@ -15,6 +15,7 @@ from aid.protocol import (
     AidError,
     Delivery,
     HistoryItem,
+    Lifecycle,
     MessageEntry,
     Output,
     Prompt,
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
     )
     from aid.launcher import ForkserverLauncher
     from aid.paths import Paths
-    from aid.protocol import Request
+    from aid.protocol import Request, Woke
 
 
 TIMEOUT = 30
@@ -162,6 +163,167 @@ async def test_a_claude_sdk_turn_takes_a_message_while_it_runs(daemon: Paths, tm
         "run sleep",
         arrived([MessageEntry(sender=None, text="also this")]).replace("\n", "n"),
     ]
+
+
+@pytest.mark.parametrize("after", ["0.5", "0"])
+async def test_a_turn_claude_starts_by_itself_is_recorded_as_one(daemon: Paths, tmp_path: Path, after: str) -> None:
+    """Claude Code runs a turn when a background task ends while idle (aid#81): the worker opens it, the daemon
+    publishes and records it under its own id with what woke it, and ends it. `after` 0: it may begin while the
+    worker still ends the prompt's turn, which opens it next."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    env = {
+        "FAKE_CLAUDE_ARGV": str(tmp_path / "argv.log"),
+        "FAKE_CLAUDE_STDIN": str(tmp_path / "stdin.log"),
+        "FAKE_CLAUDE_MODE": "woke",
+        "FAKE_WOKE_AFTER": after,
+    }
+    spec = ClaudeSdkSpec(cwd=str(tmp_path), model="haiku", command=[str(fake)], env=env, aid_tools=False)
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            session = await client.create("sdk", spec)
+            prompted = await session.run("one")
+            while True:
+                entries = (await session.history(limit=1000)).entries
+                woken = any(isinstance(e.item, Output) and e.item.output == "woken" for e in entries)
+                if woken and not (await session.status()).busy:
+                    break
+                await anyio.sleep(0.05)
+            again = await session.run("two")
+    assert prompted.output == "started"
+    assert again.output == "turn2"
+    woke = next(e for e in entries if isinstance(e.item, Lifecycle) and e.item.event == "woke")
+    own = [e.item for e in entries if e.turn == woke.turn]
+    assert own == [
+        Lifecycle(event="woke", detail="Background command done"),
+        TextDelta(text="woken"),
+        Output(output="woken", stop_reason="end_turn"),
+    ]
+
+
+def woke_spec(tmp_path: Path, *, permission: PermissionMode = PermissionMode.DENY, **env: str) -> ClaudeSdkSpec:
+    """A claude-sdk session on the fake's `woke` mode: Claude runs a turn of its own after the first prompt."""
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    base = {
+        "FAKE_CLAUDE_ARGV": str(tmp_path / "argv.log"),
+        "FAKE_CLAUDE_STDIN": str(tmp_path / "stdin.log"),
+        "FAKE_CLAUDE_MODE": "woke",
+    }
+    return ClaudeSdkSpec(
+        cwd=str(tmp_path),
+        model="haiku",
+        command=[str(fake)],
+        env=base | env,
+        aid_tools=False,
+        permission=permission,
+    )
+
+
+async def busy_with_tool(session: aid.Session) -> None:
+    """Until Claude's own turn runs a tool, the session working."""
+    while True:
+        entries = (await session.history(limit=1000)).entries
+        if any(isinstance(e.item, ToolCall) for e in entries) and (await session.status()).busy:
+            return
+        await anyio.sleep(0.05)
+
+
+async def idle_after(session: aid.Session, output: str) -> list[HistoryItem]:
+    """The history once an Output `output` is in it and the session is idle."""
+    while True:
+        entries = (await session.history(limit=1000)).entries
+        items = [e.item for e in entries]
+        if any(isinstance(i, Output) and i.output == output for i in items) and not (await session.status()).busy:
+            return items
+        await anyio.sleep(0.05)
+
+
+async def asking(session: aid.Session) -> SessionStatus:
+    while True:
+        if (status := await session.status()).permissions:
+            return status
+        await anyio.sleep(0.05)
+
+
+async def test_a_turn_claude_starts_asks_a_person(daemon: Paths, tmp_path: Path) -> None:
+    """An ask in Claude's own turn shows as the session's, and the person's answer reaches Claude."""
+    spec = woke_spec(tmp_path, permission=PermissionMode.ASK, FAKE_WOKE_DOES="ask")
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            session = await client.create("sdk", spec)
+            await session.run("one")
+            status = await asking(session)
+            await session.answer(status.permissions[0].request_id, "allow")
+            await idle_after(session, "woken")
+    assert status.busy
+    assert '"behavior": "allow"' in (tmp_path / "stdin.log").read_text()
+
+
+async def test_a_message_steers_into_a_turn_claude_started(daemon: Paths, tmp_path: Path) -> None:
+    spec = woke_spec(tmp_path, FAKE_WOKE_DOES="steer")
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            session = await client.create("sdk", spec)
+            await session.run("one")
+            await busy_with_tool(session)
+            await client.send_message("sdk", "also this")
+            await idle_after(session, "both")
+            status = await session.status()
+    assert status.queued == [] and status.pending == 0
+
+
+async def test_stop_ends_a_turn_claude_started(daemon: Paths, tmp_path: Path) -> None:
+    spec = woke_spec(tmp_path, FAKE_WOKE_DOES="stop")
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            session = await client.create("sdk", spec)
+            await session.run("one")
+            await busy_with_tool(session)
+            await session.cancel()
+            items = await idle_after(session, "")
+    assert Output(output="", stop_reason="cancelled") in items
+
+
+async def test_a_wake_sent_as_claude_wakes_waits_for_claude_s_turn(
+    paths: Paths, launcher: ForkserverLauncher, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon sends a message's wake turn as Claude starts its own: the worker refuses it busy, Claude's turn
+    takes the session's place, and the message waits for that turn's end, then wakes the session."""
+    spec = woke_spec(tmp_path, FAKE_WOKE_HOLD="1")
+    server = Daemon(paths, launcher, plugin_dirs=[])
+    woke = anyio.Event()
+    armed = False
+    # Hold the wake turn at the daemon's dispatch boundary until Claude's own turn has reached the daemon.
+    real_woke, real_ensure = server._woke, server._ensure_running  # pyright: ignore[reportPrivateUsage]
+
+    async def note_woke(session: _Session, reply: Woke) -> None:
+        await real_woke(session, reply)
+        woke.set()
+
+    async def after_woke(session: _Session) -> None:
+        if armed:
+            await woke.wait()
+        await real_ensure(session)
+
+    monkeypatch.setattr(server, "_woke", note_woke)
+    monkeypatch.setattr(server, "_ensure_running", after_woke)
+    with anyio.fail_after(TIMEOUT):
+        async with anyio.create_task_group() as tg:
+            await tg.start(server.serve)
+            async with aid.connect(paths) as client:
+                session = await client.create("sdk", spec)
+                await session.run("one")
+                armed = True
+                await client.send_message("sdk", "hello")
+                items = await idle_after(session, "turn2")
+                status = await session.status()
+                assert TurnError(code="busy", message="a prompt is already running") in items
+                assert [i.output for i in items if isinstance(i, Output)] == ["started", "woken", "turn2"]
+                assert status.pending == 0 and not status.busy
+            tg.cancel_scope.cancel()
 
 
 async def test_only_the_daemon_steers(daemon: Paths) -> None:

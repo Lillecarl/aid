@@ -388,7 +388,12 @@ on reusable decisions and current boundaries; put long investigations and dated 
   `ARRIVED`, skipped by `open_turn`). A backend that steers (`SteerBackend`, `Hello.steers`: claude-sdk) gets
   them pushed: `_steer` claims under `_Session.dispatch` (one open claim; wakes take it too), sends `Steer`, and
   finishes on Done, releases otherwise; claude-sdk writes them as uuid-stamped `user` lines and reads the prompt
-  until every one is terminal (`docs/sdk-backend.md`, 2.1.346). The rest, and ACP, get a daemon-started wake turn
+  until every one is terminal (`docs/sdk-backend.md`, 2.1.346). Engine-started turns (#81, `WakingBackend`:
+  claude-sdk, when a background task ends): one reader owns stdout per process; a `system init` outside any turn
+  makes the worker send `Woke(turn)` (now, or when its turn ends, unless a prompt claimed it first: that prompt
+  reads it) and run it as a prompt; the daemon routes it as a wake turn, first entry `Lifecycle(woke)`; a turn
+  the daemon holds keeps its place (`_Session.woke` follows it); a `busy` refusal releases its claim. The rest,
+  and ACP, get a daemon-started wake turn
   after the running turn; `wait_for_turn` messages always wait for it. A busy session's `ReceiveMessages` claims interrupts only;
   the inbox checkpoint keeps `delivered` seqs past `through`, so out-of-order claims survive a restart. A wake turn has no client (`_Route.client` None).
   `aid.messaging.render_message`: a person's and background reports plain; another session's or a plugin's in
