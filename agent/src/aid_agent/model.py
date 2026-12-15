@@ -1199,7 +1199,7 @@ def _gemini_refused(error: wire.StatusError) -> bool:
 
 def google_tool(tool: Tool) -> gemini.FunctionDeclaration:
     return gemini.FunctionDeclaration(
-        name=tool.name, description=tool.description, parameters_json_schema=tool.arguments.model_json_schema()
+        name=tool.name, description=tool.description, parameters_json_schema=tool.schema()
     )
 
 

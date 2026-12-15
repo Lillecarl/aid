@@ -45,11 +45,18 @@ class Tool:
     errors_to_model: bool = False
     """Any exception goes back to the model as a retry, as an MCP server answers a failing tool. Otherwise only
     `ModelRetry` does, and other exceptions end the turn."""
+    parameters: dict[str, JsonValue] | None = None
+    """A JSON Schema taken as is, such as an MCP tool's `inputSchema`: `fn` gets the arguments as one dict, unchecked
+    (their owner checks them). None: the schema comes from `fn`'s signature, and arguments are checked against it."""
     arguments: type[BaseModel] = field(init=False)
 
     def __post_init__(self) -> None:
         self.name = self.name or self.fn.__name__
         self.description = self.description or inspect.getdoc(self.fn) or ""
+        if self.parameters is not None:
+            self.takes_ctx = False
+            self.arguments = create_model(f"{self.name}Arguments", __config__=ConfigDict(extra="allow"))
+            return
         hints = get_type_hints(self.fn, include_extras=True)
         parameters = list(inspect.signature(self.fn).parameters.values())
         if self.takes_ctx is None:
@@ -62,17 +69,25 @@ class Tool:
             fields[parameter.name] = (hints.get(parameter.name, Any), default)
         self.arguments = create_model(f"{self.name}Arguments", __config__=ConfigDict(extra="forbid"), **fields)
 
+    def schema(self) -> dict[str, Any]:
+        return self.parameters if self.parameters is not None else self.arguments.model_json_schema()
+
     def definition(self) -> FunctionTool:
         return {
             "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.arguments.model_json_schema(),
-            },
+            "function": {"name": self.name, "description": self.description, "parameters": self.schema()},
         }
 
     async def call(self, args: dict[str, Any], call_id: str) -> Any:
+        if self.parameters is not None:
+            try:
+                return await self.fn(args)
+            except ModelRetry:
+                raise
+            except Exception as error:
+                if not self.errors_to_model:
+                    raise
+                raise ModelRetry(f"{type(error).__name__}: {error}") from error
         try:
             validated = self.arguments.model_validate(args)
         except ValidationError as error:
