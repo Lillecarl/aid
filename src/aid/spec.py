@@ -275,6 +275,19 @@ def _unique_names(servers: list[McpServer]) -> list[McpServer]:
 type McpServers = Annotated[list[McpServer], AfterValidator(_unique_names)]
 
 
+def _no_channels(servers: list[McpServer]) -> list[McpServer]:
+    # Measured on Claude Code 2.1.347 under a claude.ai login (aid#91): `-p` applies
+    # --dangerously-load-development-channels never, and answers `channel_enable` with "not plugin-sourced;
+    # channel_enable requires a marketplace plugin". A server aid names can never push into Claude there.
+    if heard := [server.name for server in servers if server.channel]:
+        raise ValueError(f"only native sessions hear channel servers, and these ask to be heard: {heard}")
+    return servers
+
+
+type EngineMcpServers = Annotated[McpServers, AfterValidator(_no_channels)]
+"""Servers an engine connects itself (ACP, claude-sdk): none of them may ask for `channel`."""
+
+
 class AcpSpec(_Spec):
     """An external ACP agent, such as `claude-agent-acp` or `opencode acp`."""
 
@@ -288,7 +301,7 @@ class AcpSpec(_Spec):
     agent asks: a tool the agent runs without asking runs whatever its mode says."""
     permission_timeout: Annotated[float, Field(gt=0)] = 1800
     """Seconds an `ask` request waits for a person before it is refused."""
-    mcp_servers: McpServers = Field(default_factory=list[McpServer])
+    mcp_servers: EngineMcpServers = Field(default_factory=list[McpServer])
 
     def mode_for(self, tool_name: str | None) -> PermissionMode:
         """The tool's own mode, else aid's own tools are approved: whoever put their plugins on the path chose them."""
@@ -400,7 +413,7 @@ class ClaudeSdkSpec(_Spec):
     """The `claude` program and its fixed arguments. Tests point it at a fake."""
     model: str
     """Passed as `--model`: the model the session runs on."""
-    mcp_servers: McpServers = Field(default_factory=list[McpServer])
+    mcp_servers: EngineMcpServers = Field(default_factory=list[McpServer])
     """Beside aid's own (`aid.mcp.session_servers`), in the `--mcp-config` file each prompt's process reads."""
     inherit_env: bool = True
     permission: PermissionMode = PermissionMode.DENY

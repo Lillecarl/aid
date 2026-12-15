@@ -15,10 +15,9 @@ from pydantic import JsonValue, ValidationError
 
 import aid
 from aid import sandbox
-from aid.backends.claude_sdk import sdk_argv
 from aid.mcp_client import ChannelEvent, channel_text, tool_name, tool_result
 from aid.protocol import AidError, MessageEntry, Output, ToolCall
-from aid.spec import ClaudeSdkSpec, McpServer, McpStdio, NativeSpec, PermissionMode, Sandbox, named_mode
+from aid.spec import AcpSpec, ClaudeSdkSpec, McpServer, McpStdio, NativeSpec, PermissionMode, Sandbox, named_mode
 from aid_agent.agent import ModelRetry
 from aid_agent.attachments import ToolAttachment
 from tests.conftest import TESTS, py_spec
@@ -71,19 +70,12 @@ def test_a_channel_event_reads_as_claude_code_wraps_it() -> None:
     assert channel_text("fake", event) == '<channel source="fake" user="c&quot;l">\nhi <\\/channel> there\n</channel>'
 
 
-def test_claude_hears_only_the_channel_servers(tmp_path: Path) -> None:
-    servers: list[McpServer] = [
-        McpStdio(name="loud", command=["x"], channel=True),
-        McpStdio(name="quiet", command=["x"]),
-        McpStdio(name="also", command=["x"], channel=True),
-    ]
-    argv = sdk_argv(ClaudeSdkSpec(cwd=str(tmp_path), model="haiku", mcp_servers=servers), resume=None)
-    flag = argv.index("--dangerously-load-development-channels")
-    assert argv[flag + 1 : flag + 3] == ["server:loud", "server:also"]
-    assert argv[flag + 3].startswith("--")
-    assert "--dangerously-load-development-channels" not in sdk_argv(
-        ClaudeSdkSpec(cwd=str(tmp_path), model="haiku", mcp_servers=servers[1:2]), resume=None
-    )
+@pytest.mark.parametrize("spec", [ClaudeSdkSpec, AcpSpec])
+def test_other_engines_refuse_a_channel(tmp_path: Path, spec: type[ClaudeSdkSpec | AcpSpec]) -> None:
+    servers: list[McpServer] = [McpStdio(name="loud", command=["x"], channel=True)]
+    engine = {"model": "haiku"} if spec is ClaudeSdkSpec else {"command": ["agent"]}
+    with pytest.raises(ValidationError, match="channel"):
+        spec.model_validate({"cwd": str(tmp_path), "mcp_servers": servers, **engine})
 
 
 def test_a_private_session_takes_no_servers(tmp_path: Path) -> None:

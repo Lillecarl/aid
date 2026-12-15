@@ -40,7 +40,7 @@
           "type": "string"
         },
         "mcp_servers": {
-          "$ref": "#/$defs/McpServers-Input"
+          "$ref": "#/$defs/EngineMcpServers"
         },
         "parent": {
           "anyOf": [
@@ -503,7 +503,7 @@
           "type": "string"
         },
         "mcp_servers": {
-          "$ref": "#/$defs/McpServers-Input"
+          "$ref": "#/$defs/EngineMcpServers"
         },
         "model": {
           "type": "string"
@@ -796,6 +796,9 @@
       ],
       "title": "Done",
       "type": "object"
+    },
+    "EngineMcpServers": {
+      "$ref": "#/$defs/McpServers-Input"
     },
     "Entry": {
       "properties": {

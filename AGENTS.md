@@ -725,8 +725,8 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   connection (`CONNECTION_CLOSED`) on a call or status (status relists tools) → `failed` until
   `mcp_reconnect`. `McpServer.channel` (`--channel`): `notifications/claude/channel` from a server that
   declares `claude/channel` → `ChannelMessage` → message from `channel:<server>` (`<channel>` block as
-  Claude wraps it); claude-sdk gets `--dangerously-load-development-channels` (gate unmeasured under
-  OAuth; `docs/channels.md`). Its tools come from each
+  Claude wraps it). Native only: ACP/claude-sdk specs refuse `channel` (`EngineMcpServers`; Claude `-p`
+  hears no server aid names, 2.1.347 measured, `docs/channels.md`). Its tools come from each
   prompt's `system init`; the worker sends `ToolsReported` before the prompt's reply when
   they change. ACP lists no tools: the daemon learns each name from a `PermissionRequest`
   (`_learn_tool`, `tool_group` in spec.py, no `acp` import in the daemon) and `AcpSpec.mode_for` answers it,

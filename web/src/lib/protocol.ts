@@ -12,6 +12,9 @@ export type HookMatch = string;
 export type McpServer = McpStdio | McpHttp | McpSse;
 /**
  * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "EngineMcpServers".
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "McpServers-Input".
  */
 export type McpServersInput = McpServer[];

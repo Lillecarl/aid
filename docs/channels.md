@@ -56,12 +56,19 @@ may push into a session, as Claude Code hears only servers on its `--channels` l
   sends it as `ChannelMessage`, and the daemon records it from `channel:<server>`. It then interrupts
   a running turn or wakes an idle session, like any message. Events wait in a backlog of 100 until
   the worker drains them, so a push made before the session is ready is kept.
-- **claude-sdk.** Channel servers go in `--dangerously-load-development-channels server:<name>`.
-  `--channels` takes a bare `server:` entry only from Anthropic's allowlist. Measured on 2.1.347,
-  Haiku, `ANTHROPIC_API_KEY`: the server connects (`protocolEra: legacy`), but the debug log has no
-  "Channel gate says skip" or "Channel notifications registered" line. The model sees nothing and
-  Claude starts no turn. The gate does not run under API-key auth. It is unmeasured under an OAuth
-  login, which is what a daemon whose Claude is logged in uses.
+- **claude-sdk and ACP refuse `channel: true`** (`spec.EngineMcpServers`). Claude Code's `-p` mode
+  cannot hear a server aid names. Measured on 2.1.347, Haiku, both with `ANTHROPIC_API_KEY` and
+  under a claude.ai login (2026-12-16):
+  - With `--dangerously-load-development-channels server:fake`, the server connects
+    (`protocolEra: legacy`), but the debug log has no channel gate line. The model sees nothing,
+    and Claude starts no turn. The source shows why: `main.tsx` hands dev channels to
+    `showSetupScreens`, which only an interactive run reaches.
+  - `-p` takes channels only by the `channel_enable` control request. Claude answers it with
+    `"server fake is not plugin-sourced; channel_enable requires a marketplace plugin"`. A
+    marketplace plugin must then also pass the allowlist (`allowedChannelPlugins` or Anthropic's
+    ledger).
+  - The way left is for aid to stand between Claude and the server: a stdio proxy that passes
+    tools through and turns pushes into aid messages. Not built; it is User's call.
 - Strings in the 2.1.347 binary: "connection negotiated a modern protocol revision with no
   unsolicited notification path". Over a 2026-07-28 connection a server has no way to push, so aid
   connects stdio servers with `mode="legacy"`.

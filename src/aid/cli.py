@@ -251,7 +251,8 @@ def _parser() -> argparse.ArgumentParser:
             action="append",
             default=[],
             metavar="SERVER",
-            help="let this MCP server push messages that wake the session (Claude Code's channels); repeatable",
+            help="let this MCP server push messages that wake the session (Claude Code's channels; native sessions "
+            "only); repeatable",
         )
         return p
 
