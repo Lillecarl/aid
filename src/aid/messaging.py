@@ -25,6 +25,9 @@ AID_SENDER: Final = "aid:"
 name holds a colon."""
 PLUGIN_SENDER: Final = "plugin:"
 """Prefix of a sender that is a plugin (`aid.plugins.sender`): a chat bridge carries text from outside aid."""
+CHANNEL_SENDER: Final = "channel:"
+"""Prefix of a sender that is one of the session's channel MCP servers, `channel:discord`: its text is already the
+`<channel source=…>` block, read as Claude Code hands it over (`aid.mcp_client.channel_text`)."""
 TAG: Final = "aid-message"
 ARRIVED: Final = "Messages arrived while you were working:"
 """Opens what a running turn takes between its steps (`arrived`). A request opening with it continues a turn; it
@@ -35,7 +38,7 @@ def render_message(message: MessageEntry) -> str:
     sender = message.sender
     if sender is None:
         return f"Message from a person using aid:\n\n{message.text}"
-    if sender.startswith((BACKGROUND_SENDER, AID_SENDER)):
+    if sender.startswith((BACKGROUND_SENDER, AID_SENDER, CHANNEL_SENDER)):
         return message.text
     # The sender's text cannot close the tag early and continue as if aid wrote the rest.
     body = message.text.replace(f"</{TAG}", f"<\\/{TAG}")

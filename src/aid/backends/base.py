@@ -105,6 +105,18 @@ class McpBackend(Backend, Protocol):
 
 
 @runtime_checkable
+class ChannelBackend(Backend, Protocol):
+    """A backend that hears channel MCP servers itself (native), and hands each message to the worker.
+
+    `runtime_checkable` matches by method name alone: keep `channels` unique among backends."""
+
+    async def channels(self, deliver: Callable[[str, str], Awaitable[None]]) -> None:
+        """Runs for the worker's life, calling `deliver(server, text)` for each message a channel server pushes,
+        those from before it started included."""
+        ...
+
+
+@runtime_checkable
 class WakingBackend(Backend, Protocol):
     """A backend whose engine starts turns by itself, such as Claude Code when a background task ends."""
 

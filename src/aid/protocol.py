@@ -1337,8 +1337,28 @@ class Invocation(_Message):
     """Set for a hook (`ServeCalls.hooks`): args are its model, such as `MessageHook`, and there is no caller."""
 
 
+class ChannelMessage(_Message):
+    """From a worker, unasked: one of the session's channel MCP servers pushed a message (#91). The daemon records it
+    from `channel:<server>` and wakes the session as for any message; `text` is already the `<channel>` block."""
+
+    reply: Literal["channel"] = "channel"
+    server: str
+    text: str
+
+
 type Reply = Annotated[
-    Event | Done | Failure | Hello | ToolsReported | StartFailed | Observed | Notify | Woke | Live | Invocation,
+    Event
+    | Done
+    | Failure
+    | Hello
+    | ToolsReported
+    | StartFailed
+    | Observed
+    | Notify
+    | Woke
+    | Live
+    | Invocation
+    | ChannelMessage,
     Field(discriminator="reply"),
 ]
 

@@ -27,7 +27,7 @@ from aid.control import AGENT_ID_PREFIX, authorize
 from aid.history import HISTORY_FILE, HistoryLog, Recorder
 from aid.inbox import INBOX_FILE, Inbox
 from aid.launcher import CommandLauncher, WorkerArgs
-from aid.messaging import AID_SENDER, BACKGROUND_SENDER, arrived, wake_prompt
+from aid.messaging import AID_SENDER, BACKGROUND_SENDER, CHANNEL_SENDER, arrived, wake_prompt
 from aid.paths import hook_socket
 from aid.plugins import PLUGIN_FILE, Grant, PluginSpec
 from aid.protocol import (
@@ -42,6 +42,7 @@ from aid.protocol import (
     CallResult,
     Cancel,
     ChangeDirectory,
+    ChannelMessage,
     CloseWork,
     CompactSession,
     CreateSession,
@@ -134,6 +135,7 @@ from aid.spec import (
     PermissionMode,
     Sandbox,
     is_private,
+    named_mode,
     tool_group,
 )
 from aid.summary import summarize
@@ -300,7 +302,7 @@ class _Session:
         modes = [
             ToolMode(
                 **tool.model_dump(),
-                mode=spec.tool_permissions.get(tool.name) or unset(tool),
+                mode=named_mode(spec.tool_permissions, tool.name) or unset(tool),
                 set=tool.name in spec.tool_permissions,
             )
             for tool in self.tools
@@ -318,9 +320,10 @@ class _Session:
             case AcpSpec():
                 runs, servers = shlex.join(self.spec.command), [s.name for s in self.spec.mcp_servers]
             case NativeSpec():
-                runs, servers = self.spec.runs, []
+                runs, servers = self.spec.runs, [s.name for s in self.spec.mcp_servers]
             case ClaudeSdkSpec():
-                runs, servers = shlex.join([*self.spec.command, "-p", "--model", self.spec.model]), []
+                runs = shlex.join([*self.spec.command, "-p", "--model", self.spec.model])
+                servers = [s.name for s in self.spec.mcp_servers]
         if self.spec.aid_tools and not isinstance(self.spec, NativeSpec):
             servers.append(BUILTIN_MCP_SERVER)
         return SessionStatus(
@@ -977,8 +980,8 @@ class Daemon:
                 return Done(id=request.id)
             case GetMcpStatus() | ReconnectMcp():
                 session = self._session(request.session)
-                if not isinstance(session.spec, ClaudeSdkSpec):
-                    raise AidError("unsupported", f"{session.name!r} is not a claude-sdk session")
+                if not isinstance(session.spec, ClaudeSdkSpec | NativeSpec):
+                    raise AidError("unsupported", f"{session.name!r} runs an ACP agent, which reports no MCP servers")
                 if not session.running:
                     if isinstance(request, ReconnectMcp):
                         raise AidError("not_running", f"{session.name!r} is stopped; its servers connect when it runs")
@@ -1913,6 +1916,13 @@ class Daemon:
                 case Notify():
                     if (session := self._sessions.get(name)) is not None:
                         await self._notify(session, reply)
+                case ChannelMessage():
+                    if (session := self._sessions.get(name)) is not None:
+                        await self._accept_message(
+                            session,
+                            MessageEntry(sender=f"{CHANNEL_SENDER}{reply.server}", text=reply.text),
+                            uuid.uuid4().hex,
+                        )
                 case Woke():
                     if (session := self._sessions.get(name)) is not None:
                         await self._woke(session, reply)

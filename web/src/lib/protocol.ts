@@ -209,6 +209,7 @@ export interface Hook {
  * via the `definition` "McpStdio".
  */
 export interface McpStdio {
+  channel?: boolean;
   /**
    * @minItems 1
    */
@@ -224,6 +225,7 @@ export interface McpStdio {
  * via the `definition` "McpHttp".
  */
 export interface McpHttp {
+  channel?: boolean;
   headers?: {
     [k: string]: string;
   };
@@ -236,6 +238,7 @@ export interface McpHttp {
  * via the `definition` "McpSse".
  */
 export interface McpSse {
+  channel?: boolean;
   headers?: {
     [k: string]: string;
   };
@@ -319,6 +322,7 @@ export interface NativeSpec {
   kind: "native";
   max_context?: number | null;
   max_requests?: number | null;
+  mcp_servers?: McpServersInput;
   model?: string | null;
   model_settings?: {
     [k: string]: JsonValue;

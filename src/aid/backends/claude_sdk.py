@@ -370,11 +370,15 @@ def sdk_argv(
     (measured 2.1.310)."""
     # Variadic options: each goes before another option, or it would take what follows too.
     mcp = ["--mcp-config", mcp_config] if mcp_config else []
+    # Not `--channels`: Claude takes a bare `server:` entry there only for servers on Anthropic's allowlist.
+    heard = [f"server:{server.name}" for server in spec.mcp_servers if server.channel]
+    channels = ["--dangerously-load-development-channels", *heard] if heard else []
     _, denied, _ = claude_rules(spec.tool_permissions)
     argv = [
         *spec.command,
         "-p",
         *mcp,
+        *channels,
         *(["--allowedTools", AID_TOOLS_RULE] if spec.aid_tools else []),
         *(["--disallowedTools", *denied] if denied else []),
         "--verbose",

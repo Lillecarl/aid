@@ -42,3 +42,26 @@ entry always fails that last check — only `--dangerously-load-development-chan
 - Framing is available everywhere with no protocol: `wake_prompt` can tag firings the way Claude
   tags channel and system-reminder blocks. Mid-turn timing over ACP needs a blocking wait tool
   (their SleepTool pattern); nothing else in this source offers it.
+
+## aid's own channels (aid#91, 2026-12-15)
+
+An MCP server in a session's spec takes `channel: true` (`aid new-* --channel NAME`). Nothing else
+may push into a session, as Claude Code hears only servers on its `--channels` list.
+
+- **Native.** `aid.mcp_client` binds `notifications/claude/channel` through an mcp `ClientExtension`.
+  The mcp 2.3 client drops unknown notifications before `message_handler`, so a binding is the only
+  way to hear them. A server must also declare `experimental['claude/channel']`. Each event becomes
+  `channel_text`, Claude Code's `wrapChannelMessage` shape: `<channel source="…" k="v">`, meta keys
+  limited to `[A-Za-z_][A-Za-z0-9_]*`. aid also escapes a `</channel` inside the content. The worker
+  sends it as `ChannelMessage`, and the daemon records it from `channel:<server>`. It then interrupts
+  a running turn or wakes an idle session, like any message. Events wait in a backlog of 100 until
+  the worker drains them, so a push made before the session is ready is kept.
+- **claude-sdk.** Channel servers go in `--dangerously-load-development-channels server:<name>`.
+  `--channels` takes a bare `server:` entry only from Anthropic's allowlist. Measured on 2.1.347,
+  Haiku, `ANTHROPIC_API_KEY`: the server connects (`protocolEra: legacy`), but the debug log has no
+  "Channel gate says skip" or "Channel notifications registered" line. The model sees nothing and
+  Claude starts no turn. The gate does not run under API-key auth. It is unmeasured under an OAuth
+  login, which is what a daemon whose Claude is logged in uses.
+- Strings in the 2.1.347 binary: "connection negotiated a modern protocol revision with no
+  unsolicited notification path". Over a 2026-07-28 connection a server has no way to push, so aid
+  connects stdio servers with `mode="legacy"`.

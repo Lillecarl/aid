@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import Annotated, Final, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 class AgentKind(StrEnum):
@@ -220,11 +223,23 @@ def tool_group(name: str, own: str) -> str:
     return own
 
 
+def named_mode(modes: Mapping[str, PermissionMode], tool_name: str) -> PermissionMode | None:
+    """The mode `modes` names for the tool: its own, else its MCP server's (`mcp__<server>`), as Claude's rules
+    read a server's name."""
+    if (mode := modes.get(tool_name)) is not None:
+        return mode
+    server = tool_group(tool_name, "")
+    return modes.get(f"mcp__{server}") if server else None
+
+
 class _McpServer(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     # Claude Code builds tool names as mcp__<name>__<tool>.
     name: Annotated[str, Field(pattern=r"^[\w-]+$")]
+    channel: bool = False
+    """The server may push messages into the session (Claude Code's `notifications/claude/channel`), each a
+    `<channel>` message that interrupts a running turn or starts one: a server it is not set for is never heard."""
 
 
 class McpStdio(_McpServer):
@@ -277,7 +292,7 @@ class AcpSpec(_Spec):
 
     def mode_for(self, tool_name: str | None) -> PermissionMode:
         """The tool's own mode, else aid's own tools are approved: whoever put their plugins on the path chose them."""
-        if tool_name is not None and (mode := self.tool_permissions.get(tool_name)) is not None:
+        if tool_name is not None and (mode := named_mode(self.tool_permissions, tool_name)) is not None:
             return mode
         if self.aid_tools and tool_name is not None and tool_name.startswith(f"mcp__{BUILTIN_MCP_SERVER}__"):
             return PermissionMode.ALLOW
@@ -311,7 +326,10 @@ class NativeSpec(_Spec):
     """The mode of tools that ask for themselves (`Tool.asks`: each command a `python` script starts, each edit
     applied) when `tool_permissions` names no mode of their own."""
     tool_permissions: dict[str, PermissionMode] = Field(default_factory=dict[str, PermissionMode])
-    """Modes by tool name. A tool it does not name follows `permission` if it asks for itself, else is allowed."""
+    """Modes by tool name; `mcp__<server>` covers every tool of that server it does not name one by one. A tool it
+    does not name follows `permission` if it asks for itself or comes from an MCP server, else is allowed."""
+    mcp_servers: McpServers = Field(default_factory=list[McpServer])
+    """MCP servers the worker connects; their tools are offered as `mcp__<server>__<tool>`, under `tools`."""
     permission_timeout: Annotated[float, Field(gt=0)] = 1800
     ask_autoselect_after: Annotated[float, Field(gt=0)] = 240.0
     """Seconds an `ask_user` question with a recommended option waits for a person before it picks it."""
@@ -359,6 +377,9 @@ class NativeSpec(_Spec):
             raise ValueError("set exactly one of agent, target and instructions")
         if self.instructions is not None and (self.model is None or self.tools is None):
             raise ValueError("a spec with instructions sets model and tools")
+        if self.private is not None and self.mcp_servers:
+            # An MCP server is a way out for the session's content that `check_host` never sees.
+            raise ValueError("a private session takes no MCP servers")
         return self
 
     @property

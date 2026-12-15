@@ -22,6 +22,7 @@ import zmq.asyncio
 
 from aid.backends import open_backend
 from aid.backends.base import (
+    ChannelBackend,
     CompactionBackend,
     McpBackend,
     ModelBackend,
@@ -37,6 +38,7 @@ from aid.protocol import (
     AidError,
     AnswerPermission,
     Cancel,
+    ChannelMessage,
     CompactSession,
     Done,
     Event,
@@ -137,6 +139,8 @@ async def serve(
             tg.start_soon(worker.serve_usertee, hook_sock)
             if isinstance(backend, WatchBackend):
                 tg.start_soon(worker.watch, backend)
+            if isinstance(backend, ChannelBackend):
+                tg.start_soon(worker.channels, backend)
             await worker.serve()
     finally:
         hook_sock.close()
@@ -179,6 +183,17 @@ class _Worker:
         if isinstance(backend, WakingBackend):
             backend.woke = self._woke
 
+    async def channels(self, backend: ChannelBackend) -> None:
+        """The session's channel messages, for the worker's life. A failure here must not take the worker."""
+
+        async def deliver(server: str, text: str) -> None:
+            await self.send(ChannelMessage(server=server, text=text))
+
+        try:
+            await backend.channels(deliver)
+        except Exception:
+            log.exception("channels_failed")
+
     async def _compacted(self, detail: str, digest: str) -> None:
         await self.record(uuid.uuid4().hex, Lifecycle(event="compacted", detail=detail, summary=digest))
 
@@ -194,7 +209,8 @@ class _Worker:
                 log.exception("usertee_frame_dropped")
 
     async def send(
-        self, reply: Hello | ToolsReported | Event | Done | Failure | Observed | Notify | Woke | Live
+        self,
+        reply: Hello | ToolsReported | Event | Done | Failure | Observed | Notify | Woke | Live | ChannelMessage,
     ) -> None:
         async with self._send_lock:
             await self._sock.send(encode(reply))

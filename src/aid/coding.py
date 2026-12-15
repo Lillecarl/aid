@@ -60,7 +60,7 @@ from aid.removals import execute as execute_removal
 from aid.removals import plan as plan_removal
 from aid.removals import preview as removal_preview
 from aid.sandbox import bwrap_argv
-from aid.spec import PermissionMode, match_hook
+from aid.spec import PermissionMode, match_hook, named_mode
 from aid_agent.agent import ModelRetry, RunContext, Tool, Toolset
 from aid_agent.attachments import ToolAttachment, checked, media_type
 from pyrun.host import run_script
@@ -386,7 +386,7 @@ class Coding:
         )
 
     def mode_for(self, tool_name: str) -> PermissionMode:
-        if (mode := self.overrides.get(tool_name)) is not None:
+        if (mode := named_mode(self.overrides, tool_name)) is not None:
             return mode
         return self.mode if tool_name in self.asking else PermissionMode.ALLOW
 

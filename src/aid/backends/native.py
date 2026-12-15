@@ -24,9 +24,11 @@ from aid.catalog import session_catalog
 from aid.client import connect
 from aid.coding import CODING, OUTPUTS_DIR, Coding, asking_names, coding_tools
 from aid.instructions import compose, environment
+from aid.mcp_client import McpConnections
 from aid.messaging import ARRIVED, arrived
 from aid.protocol import (
     AidError,
+    McpServers,
     Output,
     SessionTool,
     Started,
@@ -34,6 +36,7 @@ from aid.protocol import (
 from aid.providers import catalog_model, resolve
 from aid.removals import PLANS_FILE
 from aid.slots import Slotted, limited_hosts
+from aid.spec import tool_group as spec_tool_group
 from aid.supervision import supervisor_tools
 from aid_agent.agent import Agent, Tool, Toolset
 from aid_agent.attachments import AttachmentStore, Kind, checked, kind_of
@@ -62,6 +65,7 @@ if TYPE_CHECKING:
 
     from aid.backends.base import Emit, Notifier
     from aid.discovery import Catalog
+    from aid.mcp_client import ChannelSink
     from aid.protocol import AnswerPermission, MessageEntry
     from aid.spec import NativeSpec, PermissionMode
 
@@ -161,6 +165,8 @@ TITLE_LIMIT: Final = 100
 
 def tool_group(tool: Tool) -> str:
     """Where a tool comes from, by its function's module: `coding`, `aid`, or a plugin's top-level package."""
+    if server := spec_tool_group(tool.name, ""):
+        return server
     module = getattr(tool.fn, "__module__", None) or ""
     if module == "aid.coding":
         return "coding"
@@ -199,12 +205,14 @@ class NativeBackend:
         fresh_turns: bool = False,
         offers: Callable[[str], bool] | None = None,
         attachments: AttachmentStore | None = None,
+        mcp: McpConnections | None = None,
     ) -> None:
         """`transport`: the agent's model, resolved from its name (`aid.providers.resolve`); the backend owns and
         prices it. Without one, a name resolves through `model_for` alone. `price_as`: the name models.dev prices it
         under, where the provider's prefix is not models.dev's id. `desired_max`: the context gauge; None takes half
         the model's window from models.dev. `offers`: the session's tool ceiling; a tool it refuses is never offered."""
         self._agent = agent
+        self._mcp = mcp
         self._history_file = history_file
         self._attachments = attachments
         self._history = history
@@ -220,7 +228,9 @@ class NativeBackend:
         self._model: Model = model
         tools = self._tools = session_tools(agent, toolsets, offers)
         self._coding = coding
-        coding.asking = asking_names(tools.values())
+        # An MCP server's tools follow the session's mode too (User 2026-12-15), but the loop gates them: they ask
+        # nothing themselves.
+        coding.asking = asking_names(tools.values()) | {name for name in tools if spec_tool_group(name, "")}
         self._max_context = desired_max
         self._desired_max = desired_max or DEFAULT_DESIRED_MAX
         self._max_requests = max_requests
@@ -247,7 +257,7 @@ class NativeBackend:
 
     def session_tools(self) -> list[SessionTool]:
         return [
-            SessionTool(name=name, group=tool_group(tool), asks=tool.asks)
+            SessionTool(name=name, group=tool_group(tool), asks=name in self._coding.asking)
             for tool in self._tools.values()
             for name in (tool.name or "", *tool.permissions)
         ]
@@ -260,6 +270,18 @@ class NativeBackend:
                 self._coding.overrides.pop(name, None)
             else:
                 self._coding.overrides[name] = mode
+
+    async def mcp_status(self) -> McpServers:
+        return await self._mcp.status() if self._mcp is not None else McpServers(running=True)
+
+    async def mcp_reconnect(self, server: str) -> None:
+        if self._mcp is None:
+            raise AidError("mcp_failed", f"no MCP server {server!r} in this session")
+        await self._mcp.reconnect(server)
+
+    async def channels(self, deliver: ChannelSink) -> None:
+        if self._mcp is not None:
+            await self._mcp.channels(deliver)
 
     async def aclose(self) -> None:
         """Closes the SDK clients of a model built from the agent's name; a model object is its owner's."""
@@ -520,6 +542,27 @@ async def _receive_messages(session: str) -> list[MessageEntry]:
 
 @asynccontextmanager
 async def open_native(spec: NativeSpec, state_dir: anyio.Path) -> AsyncGenerator[NativeBackend]:
+    """The session's backend, its MCP servers connected first: their tools shape the instructions and the
+    offered set. The servers close after the backend."""
+    if not spec.mcp_servers:
+        async with _open_native(spec, state_dir, None) as backend:
+            yield backend
+        return
+    box = spec.sandbox
+    if box is not None:
+        # Before a server starts under it: a stdio server is a program the session starts.
+        await sandbox.check(box, spec.cwd)
+    connections = McpConnections(
+        spec.mcp_servers, cwd=spec.cwd, confine=(lambda: sandbox.bwrap_argv(box, spec.cwd)) if box else list
+    )
+    async with connections.opened() as mcp, _open_native(spec, state_dir, mcp) as backend:
+        yield backend
+
+
+@asynccontextmanager
+async def _open_native(
+    spec: NativeSpec, state_dir: anyio.Path, mcp: McpConnections | None
+) -> AsyncGenerator[NativeBackend]:
     # Imports and filesystem walks, run off the event loop. Instructions compose for every session: None
     # selects every provider, so the catalog is always needed.
     catalog = await anyio.to_thread.run_sync(_session_catalog)
@@ -533,6 +576,8 @@ async def open_native(spec: NativeSpec, state_dir: anyio.Path) -> AsyncGenerator
         raise ValueError("the spec names no agent")
     agent = session_agent(agent, spec)
     toolsets: list[Toolset] = [aid_toolset(catalog)] if spec.aid_tools and catalog.tools else []
+    if mcp is not None:
+        toolsets.append(Toolset(mcp.tools()))
     history_file = state_dir / HISTORY_FILE
     history: list[ModelMessage] = (
         ModelMessagesTypeAdapter.validate_json(await history_file.read_bytes()) if await history_file.exists() else []
@@ -629,6 +674,7 @@ async def open_native(spec: NativeSpec, state_dir: anyio.Path) -> AsyncGenerator
             fresh_turns=spec.fresh_turns or (definition is not None and definition.fresh_turns),
             offers=spec.offers,
             attachments=attachments,
+            mcp=mcp,
         )
         yield backend
     finally:

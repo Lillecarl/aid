@@ -715,7 +715,18 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   go to the worker as a task; claude-sdk asks only a running process (else `McpServers(running=False)`, never
   starts one) and keeps name/status/error/tool names, never `config` (commands, headers); refused → `mcp_failed`.
   Leftover processes (`&`/`setsid`/`nohup` children outlive Claude) are measured, not cleaned (User 2026-12-14;
-  `docs/sdk-backend.md`). Its tools come from each
+  `docs/sdk-backend.md`). Native MCP client (#91, `aid/mcp_client.py`, worker only: imports `mcp`):
+  `NativeSpec.mcp_servers` (private specs refuse them), `open_native` connects each before the tool set
+  forms (one task per server, `CONNECT_TIMEOUT`; failed/hung → session runs, server `failed`), tools
+  `mcp__<server>__<tool>` (`Tool.parameters` = raw schema, unchecked; non-`[A-Za-z0-9_-]` → `_`), fixed
+  at start; unnamed ones follow `permission` (in `Coding.asking`, gated by the loop; User 2026-12-15);
+  `tool_permissions` key `mcp__<server>` covers a server (`spec.named_mode`, all engines). stdio under
+  `bwrap_argv` when sandboxed, `mode="legacy"`; http via httpx2 headers; SSE `unsupported`. Closed
+  connection (`CONNECTION_CLOSED`) on a call or status (status relists tools) → `failed` until
+  `mcp_reconnect`. `McpServer.channel` (`--channel`): `notifications/claude/channel` from a server that
+  declares `claude/channel` → `ChannelMessage` → message from `channel:<server>` (`<channel>` block as
+  Claude wraps it); claude-sdk gets `--dangerously-load-development-channels` (gate unmeasured under
+  OAuth; `docs/channels.md`). Its tools come from each
   prompt's `system init`; the worker sends `ToolsReported` before the prompt's reply when
   they change. ACP lists no tools: the daemon learns each name from a `PermissionRequest`
   (`_learn_tool`, `tool_group` in spec.py, no `acp` import in the daemon) and `AcpSpec.mode_for` answers it,

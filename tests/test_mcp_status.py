@@ -44,12 +44,12 @@ async def test_the_status_comes_from_the_running_claude(daemon: Paths, tmp_path:
             running = await session.mcp_status()
             await session.reconnect_mcp("broken")
             native = await client.create("native", py_spec(tmp_path, "agents:echo"))
-            with pytest.raises(AidError) as refused:
-                await native.mcp_status()
+            await native.run("start")
+            serverless = await native.mcp_status()
     assert stopped == McpServers(running=False)
     assert not_running.value.code == "not_running"
     assert running.servers[0] == McpServerState(name="fake", status="connected", tools=["ping"])
     assert [s.status for s in running.servers] == ["connected", "failed"]
     sent = [json.loads(line) for line in stdin_log.read_text().splitlines() if '"mcp_reconnect"' in line]
     assert [line["request"]["serverName"] for line in sent] == ["broken"]
-    assert refused.value.code == "unsupported"
+    assert serverless == McpServers(running=True)  # A native session reports its own servers (#91): none here.

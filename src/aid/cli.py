@@ -246,6 +246,13 @@ def _parser() -> argparse.ArgumentParser:
             metavar="FILE",
             help='MCP servers for the agent, in Claude Code\'s {"mcpServers": {...}} format; repeat for more',
         )
+        p.add_argument(
+            "--channel",
+            action="append",
+            default=[],
+            metavar="SERVER",
+            help="let this MCP server push messages that wake the session (Claude Code's channels); repeatable",
+        )
         return p
 
     def with_permission(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
@@ -264,7 +271,7 @@ def _parser() -> argparse.ArgumentParser:
     acp = with_permission(with_mcp(new("new-acp", "create a session running an ACP agent command, given after --")))
     acp.add_argument("--no-inherit-env", action="store_true", help="start the agent with only --env")
 
-    py = with_permission(new("new-py", "create a session running a native agent"))
+    py = with_permission(with_mcp(new("new-py", "create a session running a native agent")))
     py.add_argument("agent", nargs="?", help="an agent `aid agents` lists, or module:attribute of an aid.Agent")
     instructions = py.add_mutually_exclusive_group()
     instructions.add_argument(
@@ -302,7 +309,9 @@ def _parser() -> argparse.ArgumentParser:
         help="model requests one turn may spend before it ends capped",
     )
 
-    sdk = with_permission(new("new-sdk", "create a session driving Claude Code over NDJSON, with Remote Control"))
+    sdk = with_permission(
+        with_mcp(new("new-sdk", "create a session driving Claude Code over NDJSON, with Remote Control"))
+    )
     sdk.add_argument("--model", required=True, help="the model the session runs on")
     sdk.add_argument("--claude", default="claude", help="the claude executable")
 
@@ -548,14 +557,16 @@ def _split_agent_command(argv: Sequence[str]) -> tuple[list[str], list[str]]:
     return argv[:split], argv[split + 1 :]
 
 
-def _mcp_servers(files: Sequence[str]) -> list[McpServer]:
+def _mcp_servers(files: Sequence[str], channels: Sequence[str]) -> list[McpServer]:
     servers: list[McpServer] = []
     for file in files:
         try:
             servers += from_claude_config(json.loads(Path(file).read_text()))
         except (OSError, ValueError) as error:
             raise SystemExit(f"--mcp-config {file}: {error}") from None
-    return servers
+    if unknown := set(channels) - {server.name for server in servers}:
+        raise SystemExit(f"--channel: no MCP server named {', '.join(sorted(unknown))}")
+    return [server.model_copy(update={"channel": True}) if server.name in channels else server for server in servers]
 
 
 def _spec(args: argparse.Namespace) -> AgentSpec:
@@ -582,7 +593,7 @@ def _spec(args: argparse.Namespace) -> AgentSpec:
             command=command,
             inherit_env=not args.no_inherit_env,
             permission=args.permission,
-            mcp_servers=_mcp_servers(args.mcp_config),
+            mcp_servers=_mcp_servers(args.mcp_config, args.channel),
             worker_command=worker_command,
             worker_endpoint=worker_endpoint,
             worker_ca=worker_ca,
@@ -599,6 +610,7 @@ def _spec(args: argparse.Namespace) -> AgentSpec:
             command=[args.claude],
             model=args.model,
             permission=args.permission,
+            mcp_servers=_mcp_servers(args.mcp_config, args.channel),
             worker_command=worker_command,
             worker_endpoint=worker_endpoint,
             worker_ca=worker_ca,
@@ -621,6 +633,7 @@ def _spec(args: argparse.Namespace) -> AgentSpec:
         env=env,
         python_path=python_path,
         permission=args.permission,
+        mcp_servers=_mcp_servers(args.mcp_config, args.channel),
         worker_command=worker_command,
         worker_endpoint=worker_endpoint,
         worker_ca=worker_ca,

@@ -54,11 +54,15 @@
         status = data;
         if (changed && !data.working) void total();
         // Claude starts its process, and with it the servers, at a turn: ask again when one ends.
-        if (changed && data.kind === "claude-sdk") void servers();
+        if (changed && reportsServers(data)) void servers();
       },
       (text) => (problem = text),
     ),
   );
+
+  // A native session's servers are its own spec's; Claude also lists servers aid never configured.
+  const reportsServers = (s: SessionStatus): boolean =>
+    s.kind === "claude-sdk" || (s.kind === "native" && s.mcp_servers.length > 0);
 
   const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
@@ -103,13 +107,15 @@
   </dl>
 {/if}
 
-{#if status?.kind === "claude-sdk"}
-  <h3>MCP servers, as Claude has them <button data-testid="mcp-refresh" onclick={() => void servers()}>Refresh</button></h3>
+{#if status && reportsServers(status)}
+  <h3>MCP servers, as {status.kind === "claude-sdk" ? "Claude has" : "the session has"} them <button data-testid="mcp-refresh" onclick={() => void servers()}>Refresh</button></h3>
   {#if mcpProblem}<p class="problem" data-testid="mcp-problem">{mcpProblem}</p>{/if}
   {#if mcp === null}
     <p class="muted">Loading…</p>
   {:else if !mcp.running}
-    <p class="muted" data-testid="mcp-not-running">Claude is not running now; its servers connect at the next turn.</p>
+    <p class="muted" data-testid="mcp-not-running">
+      {status.kind === "claude-sdk" ? "Claude is" : "The session is"} not running now; its servers connect when it starts.
+    </p>
   {:else}
     <table data-testid="mcp-servers">
       <thead><tr><th>Server</th><th>State</th><th>Tools</th><th></th></tr></thead>
