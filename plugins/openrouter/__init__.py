@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, JsonValue
 import aid
 from aid.protocol import AidError, ModelCost, ModelEntry
 from aid_agent.model import OpenAIChatModel
+from aid_models.decisions import DecisionsClient
 from aid_models.embedding import OpenAIEmbedder
 from aid_models.rerank import RerankClient
 from aid_models.transport import Provider
@@ -119,6 +120,10 @@ class OpenRouter(aid.ModelProvider):
     async def reranker(self, model: str, settings: Mapping[str, JsonValue]) -> RerankClient:
         """OpenRouter's `/rerank` (Voyage AI, Cohere); its usage carries the cost."""
         return RerankClient(f"{self.name}/{model}", PROVIDER, settings)
+
+    async def decider(self, model: str, settings: Mapping[str, JsonValue]) -> DecisionsClient:
+        """OpenRouter's `/decisions` (TypeSafe's Jev and others); its usage carries the cost."""
+        return DecisionsClient(f"{self.name}/{model}", PROVIDER, settings)
 
     async def fetch_models(self) -> list[ModelEntry]:
         async with httpx.AsyncClient(timeout=FETCH_TIMEOUT) as client:

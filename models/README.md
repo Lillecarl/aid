@@ -1,6 +1,6 @@
 # aid-models
 
-aid's own model clients as a library, for programs that want aid's embedders or rerankers without the daemon.
+aid's own model clients as a library, for programs that want aid's embedders, rerankers or decision models without the daemon.
 aid depends on it; it never imports aid.
 
 ```python

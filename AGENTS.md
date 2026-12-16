@@ -554,6 +554,12 @@ on reusable decisions and current boundaries; put long investigations and dated 
   AI and Cohere); index/count/finite checks → `bad_rerank`. `providers.reranker(name, providers, settings=)`: plugin
   `ModelProvider.reranker` only (default `no_reranker`); OpenRouter's. `model.model_answer`: a whole (non-stream)
   answer with the stream's error sorting, shared with the embedders.
+- `models/src/aid_models/decisions.py` — decision models (#101; TypeSafe's Jev, 55 more on OpenRouter): no text, no chat.
+  `Decider.decide(state, questions)` → `Decided` (answers by key, tokens, cost); questions `YesNo`, `Choice`, `Score`,
+  `Extract` → `Probability`, `Chosen`, `Scored`, `Value`, else `Unanswered` (refused, missing, not one of the options:
+  never a no, a gate stays shut). `DecisionsClient` = `POST <base>/decisions`. `providers.decider(name, providers,
+  settings=)`: plugin `ModelProvider.decider` only (default `no_decider`); OpenRouter's. Question types differ per host
+  (400 → `decision_failed`). OpenRouter's SDK is not used: 228k generated lines, +27 MiB, asyncio (measured).
 - `src/aid/removals.py` — `remove`'s plans: paths, globs (`glob.translate`, hidden included), regexes (searched),
   excludes and filters (kind, age, git tracked/ignored from two `git ls-files`) → every entry that goes, before
   anyone is asked. A matched directory goes whole (rmtree at execution, whatever it then holds); one holding a kept
@@ -584,7 +590,7 @@ on reusable decisions and current boundaries; put long investigations and dated 
   subreaper, no process-wide state). Check: `cd pyrun && ruff check src tests && pyright && python -m pytest`;
   sandbox: `nix build --file . pyrun-tests`.
 - `models/` — `aid-models` (`aid_models`): the model clients as a library: `transport` (provider prefixes, keys,
-  `model_answer`/`open_model_stream`, `check_host`), `wire`, `chat_api`, `gemini`, `embedding`, `rerank`, `prices`,
+  `model_answer`/`open_model_stream`, `check_host`), `wire`, `chat_api`, `gemini`, `embedding`, `rerank`, `decisions`, `prices`,
   `models_dev`, `errors.AidError`, and the wire types `anthropic_api`, `responses_api`. Never imports aid; aid and
   pyedit (its index) depend on it. `models/default.nix` for aid's set, `models/package.nix` for a nixpkgs package set.
   Its tests live in `tests/` (test_embedding, test_rerank, test_prices).

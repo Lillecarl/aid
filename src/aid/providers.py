@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from aid.agents import ModelProvider
     from aid_agent.model import Transport
+    from aid_models.decisions import Decider
     from aid_models.rerank import Reranker
 
 OPENAI_COMPATIBLE_PACKAGE: Final = "@ai-sdk/openai-compatible"
@@ -109,3 +110,14 @@ async def reranker(
     if (cls := providers.get(prefix)) is None:
         raise AidError("no_reranker", f"no provider serves rerankers under {prefix}/")
     return await cls().reranker(model, settings or {})
+
+
+async def decider(
+    name: str, providers: Mapping[str, type[ModelProvider]], *, settings: Mapping[str, JsonValue] | None = None
+) -> Decider:
+    """The decision model `name`: from the plugin provider that claims its prefix; nothing else serves one. The caller
+    closes it."""
+    prefix, model = split_name(name)
+    if (cls := providers.get(prefix)) is None:
+        raise AidError("no_decider", f"no provider serves decision models under {prefix}/")
+    return await cls().decider(model, settings or {})

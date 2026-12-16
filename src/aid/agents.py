@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from aid.protocol import ModelEntry
     from aid_agent.agent import Agent
     from aid_agent.model import Transport
+    from aid_models.decisions import Decider
     from aid_models.embedding import Embedder
     from aid_models.rerank import Reranker
 
@@ -155,3 +156,7 @@ class ModelProvider(ABC):
     async def reranker(self, model: str, settings: Mapping[str, JsonValue]) -> Reranker:
         """The reranker for `model`, the name after the prefix (`aid_models.rerank`). Unless overridden: none."""
         raise AidError("no_reranker", f"{self.provider_name()}/ serves no rerankers")
+
+    async def decider(self, model: str, settings: Mapping[str, JsonValue]) -> Decider:
+        """The decision model `model`, the name after the prefix (`aid_models.decisions`). Unless overridden: none."""
+        raise AidError("no_decider", f"{self.provider_name()}/ serves no decision models")

@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from aid.coding import coding_tools
 from aid.discovery import discover
 from aid.protocol import AidError, Output, SessionEvent, Usage
-from aid.providers import catalog_model, embedder, reranker, resolve
+from aid.providers import catalog_model, decider, embedder, reranker, resolve
 from aid_agent.agent import Agent, Tool
 from aid_agent.attachments import ATTACHMENTS_DIR, UPLOADS, UPLOADS_DIR, AttachmentStore
 from aid_agent.messages import (
@@ -31,6 +31,7 @@ from aid_agent.messages import (
     UserPromptPart,
 )
 from aid_agent.model import ENCRYPTED, ModelInfo, OpenAIResponsesModel
+from aid_models.decisions import Choice, Chosen, Probability, Score, Scored, YesNo
 from aid_models.prices import ENV_PRICES
 from tests.test_attachments import pdf, png
 from tests.test_native_backend import backend
@@ -350,3 +351,32 @@ async def test_a_reranker(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     assert [r.index for r in best.ranked] == [2]
     assert result.cost is not None
     assert 0 < result.cost < TURN_BOUND
+
+
+DECIDERS: Final = ["openrouter/~typesafe/jev-latest", "openrouter/baseten/elephant-1"]
+
+
+@pytest.mark.parametrize("name", DECIDERS)
+async def test_a_decision_model(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    keyed(monkeypatch, "OPENROUTER_API_KEY")
+    found = await decider(name, discover([PLUGINS], only=["openrouter"]).model_providers)
+    try:
+        decided = await found.decide(
+            {"ticket": "The page is blank after I click Pay. We lose every sale until this works!"},
+            {
+                "bug": YesNo("Does the customer report a defect?"),
+                "team": Choice("Who owns it?", {"payments": "Checkout and billing.", "account": "Login, profile."}),
+                "urgency": Score("How urgent is it?", ["can wait", "this week", "revenue is blocked now"]),
+            },
+        )
+    finally:
+        await found.aclose()
+    bug, team, urgency = (decided.answers[key] for key in ("bug", "team", "urgency"))
+    assert isinstance(bug, Probability)
+    assert bug.yes > 0.5
+    assert isinstance(team, Chosen)
+    assert team.choice == "payments"
+    assert isinstance(urgency, Scored)
+    assert urgency.score > 1
+    assert decided.cost is not None
+    assert 0 < decided.cost < TURN_BOUND
