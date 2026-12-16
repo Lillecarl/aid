@@ -32,7 +32,9 @@ host.
   the client sent.
 - A session with a `parent` takes the parent's owner, whoever creates it. Forks, spawn and campaign children
   come through plugin sockets with no person attached.
-- `SessionInfo.owner` and `SessionStatus.owner` show it.
+- `SessionInfo.owner` and `SessionStatus.owner` show it; the page's Status tab names it.
+- `aid owner SESSION [USER]` (op `owner`, `SetOwner`; operator only) gives a session and every session under it
+  to a person, or back to the operator. Sessions made before a policy have no owner until then.
 
 ## Policy
 
@@ -51,6 +53,7 @@ confined = true
 roots = ["/srv/aid/{user}"]
 models = ["anthropic/claude-haiku-.*", "deepseek/.*"]
 max_sessions = 20
+monthly_budget = 50.0  # USD
 
 [[bindings]]
 role = "admin"
@@ -83,10 +86,30 @@ A role with `limits` permits a spec only when the limits pass. A create passes w
   or reads files outside the sandbox: `env`, `python_path`, `target`, `worker_*`, `seed_history`,
   `model_settings` (an `api_base` would send the daemon's key elsewhere), HTTP MCP servers.
 - `max_sessions`: sessions the owner holds.
+- `monthly_budget`: USD the owner's sessions may spend in a calendar month (UTC). The most generous role
+  decides; a role without one sets no limit.
 
 Limits hold for the session's life. `SetSandbox`, `SetModel`, `ChangeDirectory` and an approved directory
 request are checked against the owner's roles too. A plugin-made child (fork, spawn) is checked for engine and
 model only: it copies a spec that already passed, and forks need `seed_history`.
+
+### Spend
+
+The daemon adds each priced turn of an owned session (`Usage.cost`, USD) to its owner's month in `spend.json`
+in the state directory. That file is the record: deleting a session deletes its history. A `Usage` naming
+another agent relays a fork's or child's turn, which that session counted already, so it is skipped. A turn
+without a price adds nothing: an unpriced model is unmetered. At the budget a prompt is refused
+(`budget_spent`) and a wake turn waits, its messages kept in the inbox; a running turn finishes. `Access`
+carries `budget` and `spent`; the page's header shows them. Ownerless sessions are the operator's and never
+counted.
+
+## Plugins
+
+Plugins act for nobody: a plugin with `read` sees every tenant, and its events socket cannot be filtered per
+tenant. A plugin call carries `Invocation.owner`, the caller session's owner or the person aid web relays for
+(`aid.plugins.CALL_OWNER` inside a hosted `Plugin.call`), so a plugin can scope its answers by tenant. The
+bundled chat bridges (Discord) mirror every session: register them only where every reader may see every
+tenant.
 
 ## aid web
 
@@ -100,8 +123,11 @@ model only: it copies a spec that already passed, and forks need `seed_history`.
 
 ## Deficiencies that need a decision
 
-- aid#93 Isolating tenants' agents: a hardened sandbox, a Unix user per tenant, or a pod per session.
-- aid#94 Model keys and spend: every tenant spends the daemon's keys; budgets and what happens at one.
+- aid#93 Isolating tenants' agents: deferred by User (2026-12-16) for VMs (libkrun) or pods per agent, not a
+  hardened bwrap.
 - aid#95 Session names are global: `exists` tells one tenant another holds a name.
-- aid#96 Plugins act for nobody: chat bridges and `read` plugins see every tenant.
-- aid#97 Ownerless sessions, email as identity, reconnect lag for role changes, shared services.
+- aid#96 Chat bridges per tenant (a channel per person) would need per-tenant event filtering.
+- aid#97 Email as identity (a provider that reassigns one hands sessions over), reconnect lag for role
+  changes, shared services (the Claude Code login, model slots).
+- Claude Code sessions run on the host's Claude login: their reported price counts toward the budget though a
+  subscription may bill nothing per turn. Per-tenant Claude logins are part of aid#93.
