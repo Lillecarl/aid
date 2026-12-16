@@ -602,6 +602,13 @@ on reusable decisions and current boundaries; put long investigations and dated 
   `aid.protocol` re-exports the same classes). `NativeBackend` wraps `run` with aid's state: `CODING`,
   `Coding.permit`, turn metadata, the gauge, auto-compaction, history.json. Never imports aid (`tests/test_aid_models.py`); pymux-ai
   depends on it. `nix/python-overlay.nix` names aid-models and aid-agent for a nixpkgs Python set (`package.nix`).
+  Typed answers (#99, `output.py`): always asked as an object (`Answer`; else wrapped in `output`), validated and
+  retried whatever the API does. A schema setting beside tools makes many servers drop the tools and invent the answer
+  (measured; vLLM and SGLang issues), so `Transport.native_output(schema, tools)` says where it is safe (Claude, OpenAI's
+  Responses, both through OpenRouter; any API without tools; not Gemini 3, which repeats its calls); elsewhere the loop offers `final_answer`
+  with `ModelInfo.must_call` (`tool_choice: required`): in the history with its result, never an event, refused beside
+  other calls. OpenAI's `strict` form: `aid_models.strict` (measured limits in its docstring), `strict: false` said for
+  what it cannot express. OpenRouter: `provider.require_parameters` with a schema.
 - `default.nix` — a pyproject.nix set from pyterm's builders (`mkPythonSet`, `mkProject`, its `overlay`);
   `aid/default.nix` — the aid project in it; `nix/` — NixOS and home-manager modules.
 

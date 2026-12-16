@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from aid.coding import coding_tools
 from aid.discovery import discover
@@ -72,7 +72,8 @@ class Route:
 
 
 ROUTES: Final = [
-    Route("openai/gpt-5-nano", "OPENAI_API_KEY"),
+    # It does not reason unless asked, and the tool loop checks that reasoning replays.
+    Route("openai/gpt-5.4-nano", "OPENAI_API_KEY", settings={"reasoning": {"effort": "low"}}),
     Route("anthropic/claude-haiku-5-5", "ANTHROPIC_API_KEY", source_key="CLAUDE_API_KEY"),
     Route("google/gemini-3.1-flash-lite", "GEMINI_API_KEY"),
     Route("deepseek/deepseek-flash", "DEEPSEEK_API_KEY", plugin="deepseek", reads_pdf=False),
@@ -83,9 +84,17 @@ ROUTES: Final = [
         "openrouter/deepseek/deepseek-v4-flash",
         "OPENROUTER_API_KEY",
         plugin="openrouter",
-        vision="openrouter/openai/gpt-5-nano",
+        vision="openrouter/openai/gpt-6-luna",
     ),
 ]
+
+TYPED_ROUTES: Final = [
+    Route("openrouter/openai/gpt-6-luna", "OPENROUTER_API_KEY", plugin="openrouter"),
+    Route("openrouter/openai/gpt-oss-120b", "OPENROUTER_API_KEY", plugin="openrouter"),
+    Route("openrouter/anthropic/claude-haiku-5.5", "OPENROUTER_API_KEY", plugin="openrouter"),
+    Route("openrouter/google/gemini-3.1-flash-lite", "OPENROUTER_API_KEY", plugin="openrouter"),
+]
+"""Where OpenRouter's own hosts differ in how they combine tools with a schema."""
 
 INSTRUCTIONS: Final = "You are a test. Do all arithmetic with the add tool, never in your head. Answer with the number."
 
@@ -265,6 +274,41 @@ async def test_a_structured_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     async with backend(tmp_path, agent, transport=transport, price_as=catalog_model(route.model, providers)) as session:
         answer = await session.prompt("The sky on a clear day: which colour, and are you sure?", emit_nothing)
     assert Verdict.model_validate(answer.output) == Verdict(colour="blue", sure=True)
+
+
+class Weighed(BaseModel):
+    code: Literal["zx-1", "zx-2"]
+    grams: int
+    note: str | None = None
+
+
+@pytest.mark.parametrize("route", [*ROUTES, *TYPED_ROUTES], ids=[route.model for route in [*ROUTES, *TYPED_ROUTES]])
+async def test_a_structured_answer_after_tool_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: Route
+) -> None:
+    """The model must use its tool before it answers (#99): a server that holds the whole response to the schema makes
+    the tool unreachable, and the answer invented. A list, as OpenAI takes no root but an object."""
+    keyed(monkeypatch, route.key, route.source_key)
+    providers = discover([PLUGINS], only=[route.plugin]).model_providers if route.plugin else {}
+    weighed: list[str] = []
+
+    async def weigh(code: str) -> int:
+        """The weight in grams of a part."""
+        weighed.append(code)
+        return {"zx-1": 413, "zx-2": 77}.get(code, 0)
+
+    agent = Agent(route.model, "You are a test.", tools=[weigh], output_type=list[Weighed])
+    transport = await resolve(route.model, providers, tmp_path.name)
+    async with backend(tmp_path, agent, transport=transport) as session:
+        first = await session.prompt(
+            "Weigh zx-1 and zx-2 with the weigh tool, one call each. Report both.", emit_nothing
+        )
+        # Over the stored answer: a final call must have its result there.
+        second = await session.prompt("Give the same report again, without weighing anything.", emit_nothing)
+    assert set(weighed) == {"zx-1", "zx-2"}
+    for answer in (first, second):
+        found = TypeAdapter(list[Weighed]).validate_python(answer.output)
+        assert {item.code: item.grams for item in found} == {"zx-1": 413, "zx-2": 77}
 
 
 def assert_by_file_id(root: Path, model: str) -> None:

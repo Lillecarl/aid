@@ -23,6 +23,10 @@ from aid_models.transport import Provider
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from aid_agent.attachments import Encoded
+    from aid_agent.messages import ModelMessage
+    from aid_agent.model import ModelInfo
+
 
 KEY_ENV: Final = "OPENROUTER_API_KEY"
 PROVIDER: Final = Provider("https://openrouter.ai/api/v1", KEY_ENV, headers={"X-Title": "aid"})
@@ -94,6 +98,22 @@ class OpenRouterChat(OpenAIChatModel):
     the `reasoning_details` aid does not keep."""
 
     replays_reasoning = False
+
+    def native_output(self, schema: JsonValue, tools: bool) -> bool:
+        """Beside tools only for Claude and GPT, whose own APIs combine them (measured 2026-12-28); open models run on
+        servers that may not, and Gemini repeats its calls (`GoogleModel.native_output`)."""
+        vendor, _, model = self._model.lstrip("~").partition("/")
+        both = vendor == "anthropic" or (vendor == "openai" and not model.startswith("gpt-oss"))
+        return not tools or both
+
+    def _body(
+        self, messages: list[ModelMessage], info: ModelInfo, settings: dict[str, JsonValue], attachments: Encoded
+    ) -> bytes:
+        if info.output_type is not str:
+            # Without it OpenRouter may pick a host that ignores the schema. A model no host holds to one is a 404.
+            chosen = settings.get("provider")
+            settings["provider"] = {"require_parameters": True, **(chosen if isinstance(chosen, dict) else {})}
+        return super()._body(messages, info, settings, attachments)
 
     def request_settings(self, settings: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         kwargs = super().request_settings(settings)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import replace
 from typing import TYPE_CHECKING, Final
@@ -16,9 +15,7 @@ from aid_agent.model import OpenAIChatModel, RequestUsage
 from aid_models.transport import Provider
 
 if TYPE_CHECKING:
-    from pydantic.json_schema import JsonSchemaValue
-
-    from aid_models.chat_api import ResponseFormatJsonObject, Usage
+    from aid_models.chat_api import Usage
 
 KEY_ENV: Final = "DEEPSEEK_API_KEY"
 PROVIDER: Final = Provider(
@@ -44,15 +41,7 @@ class _Models(BaseModel):
 
 
 class DeepSeekChat(OpenAIChatModel):
-    """Counts cache hits from `prompt_cache_hit_tokens`, which DeepSeek reports beside the standard details.
-    Structured output is JSON mode: DeepSeek refuses `json_schema` ("This response_format type is unavailable
-    now", measured 2026-10-25 on deepseek-flash), and JSON mode wants the shape in the prompt."""
-
-    def response_format(self, schema: JsonSchemaValue) -> ResponseFormatJsonObject:
-        return {"type": "json_object"}
-
-    def schema_note(self, schema: JsonSchemaValue) -> str:
-        return f"Answer with one JSON object, nothing else, valid against this JSON schema:\n{json.dumps(schema)}"
+    """Counts cache hits from `prompt_cache_hit_tokens`, which DeepSeek reports beside the standard details."""
 
     def usage(self, usage: Usage) -> RequestUsage:
         counted = super().usage(usage)

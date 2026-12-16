@@ -25,6 +25,8 @@ from aid.protocol import AcquireModelSlot, AidError, ReleaseModelSlot, SlotUse
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
 
+    from pydantic import JsonValue
+
     from aid_agent.messages import ModelMessage, ModelResponse
     from aid_agent.model import Model, ModelInfo, StreamDelta
 
@@ -142,6 +144,10 @@ class Slotted:
         async with self._slot():
             async for delta in self._model.stream(messages, info):
                 yield delta
+
+    def native_output(self, schema: JsonValue, tools: bool) -> bool:
+        asked = getattr(self._model, "native_output", None)
+        return True if asked is None else asked(schema, tools)
 
     async def aclose(self) -> None:
         if (close := getattr(self._model, "aclose", None)) is not None:

@@ -100,18 +100,12 @@ type Message = SystemMessage | UserMessage | AssistantMessage | ToolMessage
 class JsonSchemaFormat(TypedDict):
     name: str
     schema: dict[str, JsonValue]
+    strict: bool
 
 
 class ResponseFormatJsonSchema(TypedDict):
     type: Literal["json_schema"]
     json_schema: JsonSchemaFormat
-
-
-class ResponseFormatJsonObject(TypedDict):
-    type: Literal["json_object"]
-
-
-type ResponseFormat = ResponseFormatJsonSchema | ResponseFormatJsonObject
 
 
 class _Read(BaseModel):

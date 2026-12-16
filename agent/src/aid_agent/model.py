@@ -29,7 +29,7 @@ from aid_agent.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from aid_models import anthropic_api, chat_api, gemini, responses_api, wire
+from aid_models import anthropic_api, chat_api, gemini, responses_api, strict, wire
 from aid_models.errors import AidError
 from aid_models.transport import (
     CLIENT_SETTINGS,
@@ -68,6 +68,9 @@ class ModelInfo:
     """The bytes of the history's `AttachmentPart`s. None: a request carrying one fails `attachment_missing`."""
     inline: bool = False
     """Every attachment goes as base64 in the request, never uploaded to a provider's Files API."""
+    must_call: bool = False
+    """The model must call one of `tools`: the answer is a call too (`aid_agent.output.final_tool`). The session's own
+    `tool_choice` setting wins."""
 
     async def encoded(self, messages: Sequence[ModelMessage], skip: Container[str] = ()) -> Encoded:
         return NO_ATTACHMENTS if self.attachments is None else await self.attachments.encoded(messages, skip)
@@ -111,7 +114,19 @@ class Transport(Model, Protocol):
     """Its usage counts cache reads inside the prompt tokens (Chat Completions, Gemini), not apart (Anthropic's
     Messages API): pricing subtracts them once."""
 
+    def native_output(self, schema: JsonValue, tools: bool) -> bool:
+        """Whether the API's schema setting holds an answer to `schema`, beside tools when the request has `tools`.
+        False: the model answers through `final_answer` instead."""
+        ...
+
     async def aclose(self) -> None: ...
+
+
+def native_output(model: Model, schema: JsonValue, tools: bool) -> bool:
+    """`Transport.native_output`; a model aid did not build takes `ModelInfo.output_type` as it is."""
+    # Asked of the object, never its class: a wrapper (aid's slots) hides the class.
+    asked = getattr(model, "native_output", None)
+    return True if asked is None else asked(schema, tools)
 
 
 def wire_messages(
@@ -362,13 +377,17 @@ class OpenAIChatModel:
     def wire(self, messages: Sequence[ModelMessage], attachments: Encoded = NO_ATTACHMENTS) -> list[chat_api.Message]:
         return wire_messages(messages, reasoning=self.replays_reasoning, attachments=attachments)
 
-    def response_format(self, schema: JsonSchemaValue) -> chat_api.ResponseFormat:
-        """How a request asks for structured output: the schema itself, where the provider takes one."""
-        return {"type": "json_schema", "json_schema": {"name": "output", "schema": schema}}
+    def native_output(self, schema: JsonValue, tools: bool) -> bool:
+        """Not beside tools: which servers keep a tool call reachable then is unknown (`aid_agent.output`)."""
+        return not tools
 
-    def schema_note(self, schema: JsonSchemaValue) -> str | None:
-        """A system note stating the output schema, for a provider whose JSON mode takes no schema."""
-        return None
+    def response_format(self, schema: JsonSchemaValue) -> chat_api.ResponseFormatJsonSchema:
+        """`strict` is always said: OpenRouter takes an unset one as true, and OpenAI then refuses an open object."""
+        held = strict.strict_schema(schema)
+        return {
+            "type": "json_schema",
+            "json_schema": {"name": "output", "schema": held or schema, "strict": held is not None},
+        }
 
     def _body(
         self, messages: list[ModelMessage], info: ModelInfo, settings: dict[str, JsonValue], attachments: Encoded
@@ -377,10 +396,8 @@ class OpenAIChatModel:
         if info.output_type is not str:
             schema = TypeAdapter(info.output_type).json_schema()
             settings["response_format"] = cast(JsonValue, self.response_format(schema))
-            if (note := self.schema_note(schema)) is not None:
-                # After the leading instructions, so every request keeps the same cached prefix.
-                lead = next((i for i, w in enumerate(wired) if w["role"] != "system"), len(wired))
-                wired.insert(lead, {"role": "system", "content": note})
+        if info.must_call:
+            settings.setdefault("tool_choice", "required")
         body: dict[str, JsonValue] = {
             **settings,
             "model": self._model,
@@ -627,6 +644,9 @@ class OpenAIResponsesModel:
     """OpenAI reads a PDF on every model that reads images (its docs; measured on gpt-5-nano, which models.dev lists
     without `pdf`)."""
 
+    def native_output(self, schema: JsonValue, tools: bool) -> bool:
+        return True
+
     def __init__(self, name: str, provider: Provider | None = None) -> None:
         """`provider`: another server of the Responses API, its base URL and key variable; None is OpenAI's."""
         self.model_name = name
@@ -674,10 +694,18 @@ class OpenAIResponsesModel:
         if info.output_type is not str:
             text = settings.get("text")
             schema = TypeAdapter(info.output_type).json_schema()
+            held = strict.strict_schema(schema)
             settings["text"] = {
                 **(text if isinstance(text, dict) else {}),
-                "format": {"type": "json_schema", "name": "output", "schema": schema, "strict": False},
+                "format": {
+                    "type": "json_schema",
+                    "name": "output",
+                    "schema": held or schema,
+                    "strict": held is not None,
+                },
             }
+        if info.must_call:
+            settings.setdefault("tool_choice", "required")
         body: dict[str, JsonValue] = {
             **settings,
             "model": self._model,
@@ -932,6 +960,11 @@ class AnthropicModel:
 
     cache_reads_in_prompt: bool = False
 
+    def native_output(self, schema: JsonValue, tools: bool) -> bool:
+        """Claude keeps its tools beside a schema (Anthropic's docs; measured 2026-12-28); another model behind this API
+        is not known to. The API takes closed objects only: an open one, closed, could only answer `{}`."""
+        return not strict.is_open(schema) and (not tools or self._model.startswith("claude"))
+
     def __init__(self, name: str, provider: Provider | None = None) -> None:
         """`provider`: another server of the Messages API, its base URL and key variable; None is Anthropic's."""
         self.model_name = name
@@ -974,6 +1007,8 @@ class AnthropicModel:
                     "schema": anthropic_api.output_schema(TypeAdapter(info.output_type).json_schema()),
                 },
             }
+        if info.must_call:
+            settings.setdefault("tool_choice", {"type": "any"})
         try:
             return anthropic_api.Request.model_validate(
                 {
@@ -1210,6 +1245,11 @@ class GoogleModel:
 
     cache_reads_in_prompt: bool = True
 
+    def native_output(self, schema: JsonValue, tools: bool) -> bool:
+        """Not beside tools: Gemini 3 documents both, but called the same tools again and again in 3 of 13 turns, one without
+        end; through `final_answer` 13 of 13 ended right (measured 2026-12-28, gemini-3.1-flash-lite)."""
+        return not tools
+
     def __init__(self, name: str, provider: Provider | None = None) -> None:
         """`provider`: another server of the Gemini API, its base URL and key variable; None is Google AI Studio."""
         self.model_name = name
@@ -1250,6 +1290,9 @@ class GoogleModel:
                     "response_json_schema": TypeAdapter(info.output_type).json_schema(),
                 }
             )
+        tool_config: dict[str, JsonValue] | None = chosen.tool_config
+        if info.must_call and tool_config is None:
+            tool_config = {"functionCallingConfig": {"mode": "ANY"}}
         system, contents = google_contents(messages, attachments, files)
         request = gemini.Request(
             contents=contents,
@@ -1259,7 +1302,7 @@ class GoogleModel:
             else None,
             generation_config=generation,
             safety_settings=chosen.safety_settings,
-            tool_config=chosen.tool_config,
+            tool_config=tool_config,
             cached_content=chosen.cached_content,
         )
         return request.body()

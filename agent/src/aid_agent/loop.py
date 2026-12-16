@@ -7,13 +7,13 @@ cancel or a failure leaves them readable), the cancel scope, persistence and com
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
 import anyio
 import structlog
 from anyio.lowlevel import checkpoint
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from aid_agent.agent import ModelRetry
@@ -34,7 +34,8 @@ from aid_agent.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from aid_agent.model import ModelInfo, RequestUsage, accumulate
+from aid_agent.model import ModelInfo, RequestUsage, accumulate, native_output
+from aid_agent.output import ACCEPTED, TOO_EARLY, UNCALLED, Answer, final_tool
 from aid_models.errors import AidError
 from aid_models.prices import CURRENCY
 from aid_models.transport import StreamBroken
@@ -348,6 +349,9 @@ async def run(
     `modalities.input`), else every kind is tried. `open_tail`: messages at the history's end sent with their
     thinking whole, as the request that first sent them did.
 
+    A typed answer (`output_type`) is held to its schema by the API where that is safe beside tools, else the model
+    gives it by calling `final_answer`, which reaches `messages` but no event: the answer is emitted as text.
+
     Raises `AidError`: `request_limit` past `max_requests` (None: no cap), `invalid_tool_call` for a response with
     missing or duplicate call ids, `model_unavailable` after `STREAM_RETRIES` broken streams in a row. A tool's
     `ModelRetry` goes to the model; any other exception from a tool ends the turn, as does an answer that fails
@@ -356,9 +360,15 @@ async def run(
     turn = Turn() if turn is None else turn
     messages = turn.messages
     by_name = {tool.name: tool for tool in tools}
-    adapter = None if output_type is str else TypeAdapter[Any](output_type)
+    answer_type = None if output_type is str else Answer.of(output_type)
     signed = signed_thinking(model)
-    info = ModelInfo(list(tools), output_type, dict(settings or {}), attachments, inline)
+    asked = str if answer_type is None else answer_type.asked
+    info = ModelInfo(list(tools), asked, dict(settings or {}), attachments, inline)
+    final: str | None = None
+    if answer_type is not None and not native_output(model, answer_type.schema(), bool(tools)):
+        ending = final_tool(answer_type, by_name)
+        final = ending.name
+        info = replace(info, tools=[*tools, ending], output_type=str, must_call=True)
 
     def current() -> Sequence[ModelMessage]:
         return history() if callable(history) else history
@@ -447,13 +457,14 @@ async def run(
                     messages.append(ModelRequest(parts=[UserPromptPart(CONTINUE)]))
                     continue
                 try:
-                    output = answer if adapter is None else adapter.validate_json(answer)
+                    output = answer if answer_type is None else answer_type.parse(answer)
                 except ValidationError as error:
                     if retries >= output_retries:
                         raise
                     retries += 1
                     so_far, continued = None, 0
-                    messages.append(ModelRequest(parts=[RetryPromptPart(str(error))]))
+                    problem = str(error) if final is None else UNCALLED.format(name=final, error=error)
+                    messages.append(ModelRequest(parts=[RetryPromptPart(problem)]))
                     continue
                 turn.output = output
                 turn.stop_reason = "max_tokens" if truncated or not grew else "end_turn"
@@ -462,7 +473,26 @@ async def run(
             ids = [call.tool_call_id for call in calls]
             if any(not call_id for call_id in ids) or len(ids) != len(set(ids)):
                 raise AidError("invalid_tool_call", "response has missing or duplicate tool-call identities")
+            if answer_type is not None and all(call.tool_name == final for call in calls):
+                text = calls[0].args_as_json_str()
+                closing = [ToolReturnPart(call.tool_name, ACCEPTED, call.tool_call_id) for call in calls]
+                try:
+                    turn.output = answer_type.parse(text)
+                except ValidationError as error:
+                    if retries >= output_retries:
+                        raise
+                    retries += 1
+                    refused = [RetryPromptPart(str(error), call.tool_name, call.tool_call_id) for call in calls]
+                    messages.append(ModelRequest(parts=refused))
+                    continue
+                messages.append(ModelRequest(parts=closing))
+                await emit(TextDelta(text=text))
+                turn.stop_reason = "end_turn"
+                return turn
             for index, call in enumerate(calls):
+                if final is not None and call.tool_name == final:
+                    messages.append(ModelRequest(parts=[ToolReturnPart(final, TOO_EARLY, call.tool_call_id)]))
+                    continue
                 turn.in_flight = (calls, index)
                 tool = by_name.get(call.tool_name)
                 try:
