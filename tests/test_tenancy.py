@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import typing
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,6 +16,7 @@ from aid.protocol import (
     Access,
     AidError,
     CallPlugin,
+    Cost,
     CreateSession,
     GetHistory,
     GetStatus,
@@ -24,6 +26,7 @@ from aid.protocol import (
     SessionInfo,
     SessionInfosAdapter,
     SetSupervisor,
+    Usage,
 )
 from aid.spec import AgentKind, McpHttp, McpStdio, NativeSpec, Sandbox
 from aid.web.zws import Visible
@@ -42,6 +45,7 @@ BOB = Principal(user="bob@example.com", groups=["engineering"])
 ADMIN = Principal(user="root@example.com", groups=["ops"])
 CAROL = Principal(user="carol@example.com")
 NOBODY = Principal(user="nobody@example.com")
+DAVE = Principal(user="dave@example.com")
 EVERY = sorted([Grant.READ, Grant.PROMPT, Grant.MESSAGE, Grant.PERMISSIONS, Grant.MANAGE])
 POLICY = tenancy.Policy.model_validate(
     {
@@ -50,6 +54,10 @@ POLICY = tenancy.Policy.model_validate(
             "admin": {
                 "grants": ["read", "prompt", "message", "permissions", "manage"],
                 "others": ["read", "prompt", "message", "permissions", "manage"],
+            },
+            "metered": {
+                "grants": ["read", "prompt", "message", "permissions", "manage"],
+                "limits": {"monthly_budget": 0.01},
             },
             "developer": {
                 "grants": ["read", "prompt", "message", "permissions", "manage"],
@@ -60,6 +68,7 @@ POLICY = tenancy.Policy.model_validate(
             {"role": "member", "users": ["Alice@Example.com"], "groups": ["engineering"]},
             {"role": "admin", "groups": ["ops"]},
             {"role": "developer", "users": ["carol@example.com"]},
+            {"role": "metered", "users": ["dave@example.com"]},
         ],
     }
 )
@@ -270,6 +279,37 @@ async def test_the_operator_gives_a_session_and_its_children_to_a_person(
             assert await alice.sessions() == []
         saved = NativeSpec.model_validate_json((paths.session_dir("old.child") / "spec.json").read_bytes())
         assert saved.owner is None
+
+
+def test_the_most_generous_role_sets_the_budget() -> None:
+    assert tenancy.budget([]) == 0.0
+    assert tenancy.budget([tenancy.Limits(monthly_budget=1), tenancy.Limits(monthly_budget=5)]) == 5
+    assert tenancy.budget([tenancy.Limits(monthly_budget=1), None]) is None
+    assert tenancy.budget([tenancy.Limits(monthly_budget=1), tenancy.Limits()]) is None
+
+
+async def test_a_spent_budget_refuses_new_turns(tenants: tuple[Paths, RecordingLauncher], tmp_path: Path) -> None:
+    paths, _ = tenants
+    priced = Usage(cost=Cost(amount=0.02, currency="USD"))
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(paths) as control:
+            dave = control.acting_for(DAVE)
+            await dave.create("d1", py_spec(tmp_path, "agents:echo"))
+            await dave.create("d2", py_spec(tmp_path, "agents:echo"))
+            await control.create("ops", py_spec(tmp_path, "agents:echo"))
+            await dave.session("d1").run("hi")
+            # A fork's relayed turn counts in the fork's own session, not again in its parent.
+            await control.send_message("d2", "a fork's answer", usage=priced.model_copy(update={"agent": "fork d2.f"}))
+            assert (await dave.access()).spent == 0
+            await control.send_message("d2", "spent", usage=priced)
+            held = await dave.access()
+            assert (held.budget, held.spent) == (0.01, 0.02)
+            with pytest.raises(AidError, match=r"spent \$0.02 of the \$0.01 monthly budget") as refused:
+                await dave.session("d1").run("again")
+            assert refused.value.code == "budget_spent"
+            await control.send_message("ops", "the operator's", usage=priced)
+            assert (await dave.access()).spent == 0.02
+        assert json.loads((paths.state_dir / "spend.json").read_text()).keys() == {DAVE.user}
 
 
 async def test_a_confined_person_cannot_create_what_runs_outside_the_sandbox(

@@ -163,6 +163,8 @@ class Limits(BaseModel):
     """Where a confined session's `cwd` and writable paths must lie; `{user}` is the owner."""
     max_sessions: Annotated[int, Field(ge=0)] | None = None
     """Sessions the owner holds, children included."""
+    monthly_budget: Annotated[float, Field(ge=0)] | None = None
+    """USD the owner's sessions may spend each calendar month (UTC); at it, new turns are refused. None: no limit."""
 
     @model_validator(mode="after")
     def _confined_roots(self) -> Limits:
@@ -236,7 +238,23 @@ def access(policy: Policy | None, principal: Principal | None) -> Access:
         own=sorted({g for role in roles for g in role.grants}),
         others=sorted({g for role in roles for g in role.others}),
         roots=list(dict.fromkeys(roots)),
+        budget=budget([role.limits for role in roles]),
     )
+
+
+def budget(limits: list[Limits | None]) -> float | None:
+    """The most generous monthly budget of a person's roles: a role without one sets no limit. No role, no spend."""
+    if not limits:
+        return 0.0
+    amounts = [limit.monthly_budget if limit is not None else None for limit in limits]
+    return None if None in amounts else max(a for a in amounts if a is not None)
+
+
+def over_budget(held: Access) -> str | None:
+    """Why `held`'s sessions may start no turn, or None while the month's budget lasts."""
+    if held.unrestricted or held.budget is None or held.spent < held.budget:
+        return None
+    return f"{held.user!r} has spent ${held.spent:.2f} of the ${held.budget:.2f} monthly budget"
 
 
 def granted(held: Access, owner: str | None) -> frozenset[Grant]:

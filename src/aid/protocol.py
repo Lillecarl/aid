@@ -280,6 +280,10 @@ class Access(_Message):
     """Over sessions they do not own, the operator's included."""
     roots: list[str] = Field(default_factory=list[str])
     """Where a confined role's sessions may work; empty when no role is confined."""
+    budget: float | None = None
+    """USD the person's sessions may spend each calendar month (UTC); None: no limit."""
+    spent: float = 0.0
+    """USD their sessions' turns cost this month, as priced (`Usage.cost`); a turn without a price adds nothing."""
 
 
 class GetAccess(_Request):

@@ -156,7 +156,7 @@ if TYPE_CHECKING:
     from aid.launcher import Launcher, WorkerHandle
     from aid.paths import Paths
     from aid.plugins import Plugin
-    from aid.protocol import HistoryEntry, HistoryItem, Request
+    from aid.protocol import Cost, HistoryEntry, HistoryItem, Request
     from aid.spec import AgentSpec
 
 log = structlog.get_logger(__name__)
@@ -173,6 +173,9 @@ OPEN_SESSIONS: Final = b"\0open " + events.SESSIONS
 SPEC_FILE: Final = "spec.json"
 TOOLS_FILE: Final = "tools.json"
 PRINCIPALS_FILE: Final = "principals.json"
+SPEND_FILE: Final = "spend.json"
+"""Each owner's spend, by calendar month: the record, since a deleted session takes its history along."""
+_SPEND: Final = TypeAdapter(dict[str, dict[str, float]])
 """In the state dir: each person aid web relayed for, as last seen (`_saw`)."""
 """The tools the last worker reported, so a stopped session still lists them."""
 WORK_CHECK: Final = 5.0
@@ -387,9 +390,13 @@ def _named(request: Request) -> list[str]:
     return [name for name in named if name is not None]
 
 
+def _month(at: float) -> str:
+    return time.strftime("%Y-%m", time.gmtime(at))
+
+
 async def write_whole(path: anyio.Path, data: bytes) -> None:
     """Write `path` whole or not at all: a reader (aid web, a restart after a crash) never sees half a file."""
-    partial = path.with_name(f"{path.name}.partial")
+    partial = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.partial")
     with anyio.CancelScope(shield=True):
         await partial.write_bytes(data)
         await partial.replace(path)
@@ -494,6 +501,9 @@ class Daemon:
         self._policy = policy
         self._principals: dict[str, Principal] = {}
         """Each person as last seen, by user: their agents act with the groups they last logged in with."""
+        self._spend: dict[str, dict[str, float]] = {}
+        """USD by owner (lower case), then by month (`_month`)."""
+        self._spend_lock = anyio.Lock()
         self._launcher = launcher
         self._workers_listen = list(workers_listen)
         self._allow_worker_command = allow_worker_command
@@ -552,6 +562,7 @@ class Daemon:
         await self._load_sessions()
         await self._load_plugins()
         await self._load_principals()
+        await self._load_spend()
         await write_whole(anyio.Path(self._paths.server_key), self._keys.server.public.encode())
         self._published = self._state()  # As loaded: a reader's first fetch sees this, so it is no change.
         self._events.bind(self._paths.events)
@@ -661,6 +672,41 @@ class Daemon:
             return
         except (OSError, ValidationError) as error:
             log.warning("principals_unreadable", error=str(error))
+
+    async def _load_spend(self) -> None:
+        try:
+            self._spend = _SPEND.validate_json(await anyio.Path(self._paths.state_dir / SPEND_FILE).read_bytes())
+        except FileNotFoundError:
+            return
+        except (OSError, ValidationError) as error:
+            log.warning("spend_unreadable", error=str(error))
+
+    async def _count_spend(self, owner: str, cost: Cost, at: float) -> None:
+        if cost.currency != "USD":
+            log.warning("spend_not_counted", owner=owner, currency=cost.currency)
+            return
+        async with self._spend_lock:
+            months = self._spend.setdefault(owner.lower(), {})
+            month = _month(at)
+            months[month] = months.get(month, 0.0) + cost.amount
+            try:
+                await write_whole(anyio.Path(self._paths.state_dir / SPEND_FILE), _SPEND.dump_json(self._spend))
+            except OSError:
+                log.exception("spend_write_failed")
+
+    def _with_spend(self, held: Access) -> Access:
+        if held.user is None:
+            return held
+        spent = self._spend.get(held.user.lower(), {}).get(_month(time.time()), 0.0)
+        return held.model_copy(update={"spent": spent})
+
+    def _over_budget(self, session: _Session) -> str | None:
+        """Why `session` may start no turn: its owner's month is spent. Ownerless sessions are the operator's."""
+        owner = session.spec.owner
+        if owner is None or self._policy is None:
+            return None
+        principal = self._principals.get(owner, Principal(user=owner))
+        return tenancy.over_budget(self._with_spend(tenancy.access(self._policy, principal)))
 
     async def _load_plugins(self) -> None:
         plugins_dir = anyio.Path(self._paths.state_dir) / "plugins"
@@ -952,6 +998,8 @@ class Daemon:
                 session = self._session(request.session)
                 if session.turn is not None:
                     raise AidError("busy", f"{session.name!r} is in a turn")
+                if (spent := self._over_budget(session)) is not None:
+                    raise AidError("budget_spent", spent)
                 session.turn = request.id
                 try:
                     await self._set_hidden(session, None)
@@ -1220,10 +1268,10 @@ class Daemon:
         """What `client` may do: a person by their roles, an agent as its session's owner, the rest as the
         operator. Plugins act for nobody (docs/multitenancy.md)."""
         if client.principal is not None:
-            return tenancy.access(self._policy, client.principal)
+            return self._with_spend(tenancy.access(self._policy, client.principal))
         if actor is not None and (session := self._sessions.get(actor)) is not None and session.spec.owner:
             owner = session.spec.owner
-            return tenancy.access(self._policy, self._principals.get(owner, Principal(user=owner)))
+            return self._with_spend(tenancy.access(self._policy, self._principals.get(owner, Principal(user=owner))))
         return Access(user=None, unrestricted=True)
 
     def _tenant_check(self, held: Access, request: Request, actor: str | None, *, person: bool) -> None:
@@ -1330,6 +1378,10 @@ class Daemon:
         async def appended(entry: HistoryEntry) -> None:
             session.active_at = entry.at
             await self._publish_entry(name, entry)
+            item = entry.item
+            # A Usage naming another agent relays a fork's or child's turn, which its own session counted.
+            if isinstance(item, Usage) and item.agent is None and item.cost is not None and session.spec.owner:
+                await self._count_spend(session.spec.owner, item.cost, entry.at)
 
         history = HistoryLog(anyio.Path(self._paths.session_dir(name)) / HISTORY_FILE, on_append=appended)
         inbox = Inbox(anyio.Path(self._paths.session_dir(name)) / INBOX_FILE, history)
@@ -1547,6 +1599,10 @@ class Daemon:
 
     async def _start_wake(self, session: _Session) -> None:
         if not self._serving or session.turn is not None or not session.inbox:
+            return
+        if (spent := self._over_budget(session)) is not None:
+            # The messages wait in the inbox: a prompt or a message after the budget renews wakes the session.
+            log.info("wake_over_budget", session=session.name, why=spent)
             return
         request = Prompt(session=session.name, text="")
         session.turn = request.id
