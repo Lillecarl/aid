@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 import aid
 from aid.cli import main
-from aid.daemon import Daemon
+from aid.daemon import Daemon, write_whole
 from aid.paths import ENV_RUNTIME_DIR, ENV_STATE_DIR
 from aid.protocol import (
     AidError,
@@ -681,6 +681,25 @@ async def test_tags_merge_into_the_saved_spec(daemon: Paths, tmp_path: Path) -> 
     saved = AgentSpecAdapter.validate_json((daemon.session_dir("tagged") / "spec.json").read_bytes())
     assert listed == {"tagged": {"team": "web", "stage": "review"}}
     assert saved.tags == {"team": "web", "stage": "review"}
+
+
+async def test_a_failed_write_keeps_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A spec write cut short leaves the last whole spec: readers and the next start never see half of one."""
+    spec_file = anyio.Path(tmp_path / "spec.json")
+    await spec_file.write_bytes(b'{"whole": true}')
+    write_bytes = anyio.Path.write_bytes
+
+    async def half_then_fail(self: anyio.Path, data: bytes) -> int:
+        await write_bytes(self, data[: len(data) // 2])
+        raise OSError("disk full")
+
+    monkeypatch.setattr(anyio.Path, "write_bytes", half_then_fail)
+    with pytest.raises(OSError, match="disk full"):
+        await write_whole(spec_file, b'{"whole": false, "longer": "than half"}')
+    monkeypatch.undo()
+    assert json.loads(await spec_file.read_bytes()) == {"whole": True}
+    await write_whole(spec_file, b'{"whole": false}')
+    assert json.loads(await spec_file.read_bytes()) == {"whole": False}
 
 
 async def test_session_state_is_private(daemon: Paths, tmp_path: Path) -> None:

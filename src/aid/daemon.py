@@ -386,6 +386,14 @@ def _named(request: Request) -> list[str]:
     return [name for name in named if name is not None]
 
 
+async def write_whole(path: anyio.Path, data: bytes) -> None:
+    """Write `path` whole or not at all: a reader (aid web, a restart after a crash) never sees half a file."""
+    partial = path.with_name(f"{path.name}.partial")
+    with anyio.CancelScope(shield=True):
+        await partial.write_bytes(data)
+        await partial.replace(path)
+
+
 async def _resolved(spec: AgentSpec) -> AgentSpec:
     """`spec` with its cwd and writable paths resolved, so a link cannot carry them out of a role's roots."""
     cwd = str(await anyio.Path(spec.cwd).resolve())
@@ -543,7 +551,7 @@ class Daemon:
         await self._load_sessions()
         await self._load_plugins()
         await self._load_principals()
-        await anyio.Path(self._paths.server_key).write_text(self._keys.server.public)
+        await write_whole(anyio.Path(self._paths.server_key), self._keys.server.public.encode())
         self._published = self._state()  # As loaded: a reader's first fetch sees this, so it is no change.
         self._events.bind(self._paths.events)
         self._clients.sock.bind(self._paths.control)
@@ -614,7 +622,7 @@ class Daemon:
                 continue
             # The model reads older files (its validators upgrade them); the file then holds what it reads as.
             if (current := AgentSpecAdapter.dump_json(spec)) != stored:
-                await spec_file.write_bytes(current)
+                await write_whole(spec_file, current)
                 log.info("session_spec_rewritten", session=session_dir.name)
             session = self._new_session(session_dir.name, spec)
             if await (tools_file := session_dir / TOOLS_FILE).exists():
@@ -1120,7 +1128,7 @@ class Daemon:
                     raise AidError("exists", f"plugin {holder.name!r} holds that key")
                 plugin_dir = anyio.Path(self._paths.plugin_dir(request.spec.name))
                 await plugin_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                await (plugin_dir / PLUGIN_FILE).write_text(request.spec.model_dump_json())
+                await write_whole(plugin_dir / PLUGIN_FILE, request.spec.model_dump_json().encode())
                 self._keys.plugins[request.spec.name] = request.spec
                 self._autostarted.discard(request.spec.name)
                 self._unwanted.discard(request.spec.name)
@@ -1244,7 +1252,7 @@ class Daemon:
         known = TypeAdapter(list[Principal]).dump_json(list(self._principals.values()))
         try:
             await anyio.Path(self._paths.state_dir).mkdir(parents=True, exist_ok=True)
-            await anyio.Path(self._paths.state_dir / PRINCIPALS_FILE).write_bytes(known)
+            await write_whole(anyio.Path(self._paths.state_dir / PRINCIPALS_FILE), known)
         except OSError:
             log.exception("principals_write_failed")
 
@@ -1388,11 +1396,14 @@ class Daemon:
         session = self._new_session(request.name, request.spec)
         self._sessions[session.name] = session
         session_dir = anyio.Path(self._paths.session_dir(session.name))
-        await session_dir.mkdir(mode=SESSION_DIR_MODE, parents=True, exist_ok=True)
-        await (session_dir / SPEC_FILE).write_bytes(AgentSpecAdapter.dump_json(request.spec))
         try:
-            await session.inbox.initialize()
-            await self._ensure_running(session)
+            # Held from the first file to the first start: a delete waits on it, so it never removes the directory
+            # under these writes.
+            async with session.lock:
+                await session_dir.mkdir(mode=SESSION_DIR_MODE, parents=True, exist_ok=True)
+                await write_whole(session_dir / SPEC_FILE, AgentSpecAdapter.dump_json(request.spec))
+                await session.inbox.initialize()
+                await self._start(session)
         except BaseException:
             if self._forget(session):
                 await self._remove_files(session.name)
@@ -1616,8 +1627,8 @@ class Daemon:
             return
         session.tools = tools
         try:
-            await (anyio.Path(self._paths.session_dir(session.name)) / TOOLS_FILE).write_bytes(
-                SessionToolsAdapter.dump_json(tools)
+            await write_whole(
+                anyio.Path(self._paths.session_dir(session.name)) / TOOLS_FILE, SessionToolsAdapter.dump_json(tools)
             )
         except OSError:
             log.exception("record_tools_failed", session=session.name)
@@ -1645,8 +1656,8 @@ class Daemon:
                         tools[name] = mode
                 update["tool_permissions"] = tools
             spec = spec.model_copy(update=update)
-            await (anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE).write_bytes(
-                AgentSpecAdapter.dump_json(spec)
+            await write_whole(
+                anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE, AgentSpecAdapter.dump_json(spec)
             )
             session.spec = spec
 
@@ -1657,8 +1668,8 @@ class Daemon:
             raise AidError("busy", f"{session.name!r} is in a turn; move it when the turn ends")
         async with session.spec_lock:
             spec = session.spec.model_copy(update={"cwd": cwd})
-            await (anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE).write_bytes(
-                AgentSpecAdapter.dump_json(spec)
+            await write_whole(
+                anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE, AgentSpecAdapter.dump_json(spec)
             )
             running = session.running
             await self._stop(session)
@@ -1679,8 +1690,8 @@ class Daemon:
             await sandbox.check(box, session.spec.cwd, {**os.environ, **session.spec.env})
         async with session.spec_lock:
             spec = session.spec.model_copy(update={"sandbox": box})
-            await (anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE).write_bytes(
-                AgentSpecAdapter.dump_json(spec)
+            await write_whole(
+                anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE, AgentSpecAdapter.dump_json(spec)
             )
             session.spec = spec
         detail = "off" if box is None else box.model_dump_json(exclude_defaults=True)
@@ -1694,8 +1705,8 @@ class Daemon:
             raise AidError("unsupported", f"{session.name!r} runs an ACP agent, which picks its own model")
         async with session.spec_lock:
             spec = session.spec.model_copy(update={"model": model})
-            await (anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE).write_bytes(
-                AgentSpecAdapter.dump_json(spec)
+            await write_whole(
+                anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE, AgentSpecAdapter.dump_json(spec)
             )
             session.spec = spec
         await session.history.append(Lifecycle(event="model", detail=model), uuid.uuid4().hex)
@@ -1708,8 +1719,8 @@ class Daemon:
             raise AidError("unsupported", f"{session.name!r} is not a claude-sdk session: only Claude Code plans")
         async with session.spec_lock:
             spec = session.spec.model_copy(update={"plan": plan})
-            await (anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE).write_bytes(
-                AgentSpecAdapter.dump_json(spec)
+            await write_whole(
+                anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE, AgentSpecAdapter.dump_json(spec)
             )
             session.spec = spec
         await session.history.append(Lifecycle(event="planning", detail="on" if plan else "off"), uuid.uuid4().hex)
@@ -1749,8 +1760,8 @@ class Daemon:
         async with session.spec_lock:
             spec = session.spec.model_copy(update={"supervisor": supervisor})
             self._check_supervisor(session.name, spec)
-            await (anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE).write_bytes(
-                AgentSpecAdapter.dump_json(spec)
+            await write_whole(
+                anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE, AgentSpecAdapter.dump_json(spec)
             )
             session.spec = spec
         await session.history.append(Lifecycle(event="supervised", detail=supervisor or "off"), uuid.uuid4().hex)
@@ -1790,8 +1801,8 @@ class Daemon:
             kept = {key: value for key, value in session.spec.tags.items() if key not in tags}
             merged = kept | {key: value for key, value in tags.items() if value is not None}
             spec = session.spec.model_copy(update={"tags": merged})
-            await (anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE).write_bytes(
-                AgentSpecAdapter.dump_json(spec)
+            await write_whole(
+                anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE, AgentSpecAdapter.dump_json(spec)
             )
             session.spec = spec
 
@@ -1872,63 +1883,67 @@ class Daemon:
 
     async def _ensure_running(self, session: _Session) -> None:
         async with session.lock:
-            if session.running:
-                return
-            if self._tg is None:
-                raise RuntimeError("daemon is not serving")
-            session.ready = anyio.Event()
-            session.exited = anyio.Event()
-            session.start_failed = anyio.Event()
-            session.start_error = None
-            session.peer = None
-            keys = self._keys.issue(session.name)
-            agent_keys = self._keys.issue_agent(session.name)
-            args = WorkerArgs(
-                endpoint=self._paths.workers,
-                trust_pem="",
-                server_key=self._keys.server.public,
-                public_key=keys.public,
-                secret_key=keys.secret,
-                agent_public_key=agent_keys.public,
-                agent_secret_key=agent_keys.secret,
-                name=session.name,
-                spec_json=AgentSpecAdapter.dump_json(session.spec).decode(),
-                state_dir=str(self._paths.session_dir(session.name)),
-                daemon_runtime_dir=str(self._paths.runtime_dir),
-                daemon_state_dir=str(self._paths.state_dir),
-                model_slots=json.dumps(self._slots.capacities()),
-            )
-            try:
-                handle = await self._launcher_for(session).launch(args)
-            except BaseException as error:
-                self._keys.revoke(session.name, keys.public)
-                self._keys.revoke_agent(session.name, agent_keys.public)
-                if not isinstance(error, Exception) or isinstance(error, AidError):
-                    raise
-                # A launcher fault is this session's failed start, not the daemon's: wakes run as daemon tasks.
-                log.exception("launch_failed", session=session.name)
-                raise AidError("start_failed", f"{session.name!r} did not launch: {error!r}") from error
-            session.handle = handle
-            self._tg.start_soon(self._watch, session, handle, keys.public, agent_keys.public)
-            try:
-                with anyio.move_on_after(START_TIMEOUT) as scope:
-                    await session.ready.wait()
-            except anyio.get_cancelled_exc_class():
-                # `_create` forgets a session whose start is cancelled, so `_stop_all` can miss it, and the
-                # shielded `_watch` would wait on this worker forever.
-                handle.kill()
+            await self._start(session)
+
+    async def _start(self, session: _Session) -> None:
+        """`_ensure_running` with `session.lock` already held."""
+        if session.running:
+            return
+        if self._tg is None:
+            raise RuntimeError("daemon is not serving")
+        session.ready = anyio.Event()
+        session.exited = anyio.Event()
+        session.start_failed = anyio.Event()
+        session.start_error = None
+        session.peer = None
+        keys = self._keys.issue(session.name)
+        agent_keys = self._keys.issue_agent(session.name)
+        args = WorkerArgs(
+            endpoint=self._paths.workers,
+            trust_pem="",
+            server_key=self._keys.server.public,
+            public_key=keys.public,
+            secret_key=keys.secret,
+            agent_public_key=agent_keys.public,
+            agent_secret_key=agent_keys.secret,
+            name=session.name,
+            spec_json=AgentSpecAdapter.dump_json(session.spec).decode(),
+            state_dir=str(self._paths.session_dir(session.name)),
+            daemon_runtime_dir=str(self._paths.runtime_dir),
+            daemon_state_dir=str(self._paths.state_dir),
+            model_slots=json.dumps(self._slots.capacities()),
+        )
+        try:
+            handle = await self._launcher_for(session).launch(args)
+        except BaseException as error:
+            self._keys.revoke(session.name, keys.public)
+            self._keys.revoke_agent(session.name, agent_keys.public)
+            if not isinstance(error, Exception) or isinstance(error, AidError):
                 raise
-            if scope.cancelled_caught:
-                handle.kill()
-                raise AidError("start_timeout", f"worker for {session.name!r} sent no hello in {START_TIMEOUT}s")
-            if session.exited.is_set() and not session.start_failed.is_set():
-                # The worker's StartFailed and its exit take different paths here, so the exit can win.
-                with anyio.move_on_after(START_ERROR_GRACE):
-                    await session.start_failed.wait()
-            if session.start_error is not None:
-                raise AidError("start_failed", f"{session.name!r} did not start: {session.start_error}")
-            if session.exited.is_set():
-                raise AidError("worker_exited", f"worker for {session.name!r} exited with {session.exit_code}")
+            # A launcher fault is this session's failed start, not the daemon's: wakes run as daemon tasks.
+            log.exception("launch_failed", session=session.name)
+            raise AidError("start_failed", f"{session.name!r} did not launch: {error!r}") from error
+        session.handle = handle
+        self._tg.start_soon(self._watch, session, handle, keys.public, agent_keys.public)
+        try:
+            with anyio.move_on_after(START_TIMEOUT) as scope:
+                await session.ready.wait()
+        except anyio.get_cancelled_exc_class():
+            # `_create` forgets a session whose start is cancelled, so `_stop_all` can miss it, and the
+            # shielded `_watch` would wait on this worker forever.
+            handle.kill()
+            raise
+        if scope.cancelled_caught:
+            handle.kill()
+            raise AidError("start_timeout", f"worker for {session.name!r} sent no hello in {START_TIMEOUT}s")
+        if session.exited.is_set() and not session.start_failed.is_set():
+            # The worker's StartFailed and its exit take different paths here, so the exit can win.
+            with anyio.move_on_after(START_ERROR_GRACE):
+                await session.start_failed.wait()
+        if session.start_error is not None:
+            raise AidError("start_failed", f"{session.name!r} did not start: {session.start_error}")
+        if session.exited.is_set():
+            raise AidError("worker_exited", f"worker for {session.name!r} exited with {session.exit_code}")
 
     async def _watch(self, session: _Session, handle: WorkerHandle, public_key: str, agent_key: str) -> None:
         # Shielded: shutdown cancels this task group, but `_stop_all` still waits on `exited`.
