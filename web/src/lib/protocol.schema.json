@@ -42,6 +42,17 @@
         "mcp_servers": {
           "$ref": "#/$defs/EngineMcpServers"
         },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "parent": {
           "anyOf": [
             {
@@ -507,6 +518,17 @@
         },
         "model": {
           "type": "string"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "parent": {
           "anyOf": [
@@ -1001,6 +1023,25 @@
         "op"
       ],
       "title": "FindSessions",
+      "type": "object"
+    },
+    "GetAccess": {
+      "additionalProperties": false,
+      "description": "The sender's `Access`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "access",
+          "default": "access",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "title": "GetAccess",
       "type": "object"
     },
     "GetHistory": {
@@ -1964,6 +2005,17 @@
           },
           "type": "object"
         },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "parent": {
           "anyOf": [
             {
@@ -2258,6 +2310,7 @@
     "PageRequest": {
       "discriminator": {
         "mapping": {
+          "access": "#/$defs/GetAccess",
           "agents": "#/$defs/ListAgents",
           "answer_permission": "#/$defs/AnswerPermission",
           "cancel": "#/$defs/Cancel",
@@ -2304,6 +2357,9 @@
         },
         {
           "$ref": "#/$defs/ListModels"
+        },
+        {
+          "$ref": "#/$defs/GetAccess"
         },
         {
           "$ref": "#/$defs/CreateSession"
@@ -3358,6 +3414,17 @@
         "name": {
           "type": "string"
         },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "parent": {
           "anyOf": [
             {
@@ -3411,6 +3478,7 @@
         "attention",
         "parent",
         "supervisor",
+        "owner",
         "private",
         "tags",
         "hidden",
@@ -3526,6 +3594,17 @@
         },
         "name": {
           "type": "string"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "parent": {
           "anyOf": [
@@ -3652,6 +3731,7 @@
         "attention",
         "parent",
         "supervisor",
+        "owner",
         "private",
         "directory_request",
         "cost",

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import math
 import os
 from contextlib import asynccontextmanager
@@ -36,6 +37,7 @@ from aid.plugins import (
 from aid.protocol import (
     WORK_OUTPUT_LIMIT,
     WORK_TTL,
+    Access,
     AddPlugin,
     AgentCatalog,
     AidError,
@@ -55,6 +57,7 @@ from aid.protocol import (
     Event,
     Failure,
     FindSessions,
+    GetAccess,
     GetHistory,
     GetMcpStatus,
     GetStatus,
@@ -71,6 +74,7 @@ from aid.protocol import (
     ModelListing,
     OpenWork,
     Output,
+    Principal,
     Prompt,
     QuestionAnswer,
     ReceiveMessages,
@@ -298,6 +302,15 @@ class Client:
         self._reading = True
         """False once `read_replies` ended: nothing would answer a call."""
         self.sockets: set[zmq.asyncio.Socket] = set()
+        self.principal: Principal | None = None
+        """The person this client acts for (`acting_for`); None, the operator."""
+
+    def acting_for(self, principal: Principal) -> Client:
+        """This client, sending each request for `principal` (aid#90). It shares the connection, which must be
+        the control socket: only that one takes a principal."""
+        view = copy.copy(self)
+        view.principal = principal
+        return view
 
     @asynccontextmanager
     async def open_socket(self, socket_type: int) -> AsyncGenerator[zmq.asyncio.Socket]:
@@ -402,7 +415,10 @@ class Client:
         self._pending[request.id] = send
         try:
             async with self._send_lock:
-                await self._sock.send(encode(request))
+                if self.principal is None:
+                    await self._sock.send(encode(request))
+                else:
+                    await self._sock.send_multipart([encode(self.principal), encode(request)])  # pyright: ignore[reportUnknownMemberType] -- pyzmq types msg_parts as a bare Sequence
             yield receive
         finally:
             del self._pending[request.id]
@@ -432,6 +448,10 @@ class Client:
     async def create(self, name: str, spec: AgentSpec) -> Session:
         await self.call(CreateSession(name=name, spec=spec))
         return Session(self, name)
+
+    async def access(self) -> Access:
+        """What this client may do (aid#90)."""
+        return Access.model_validate(await self.call(GetAccess()))
 
     async def sessions(self) -> list[SessionInfo]:
         return SessionInfosAdapter.validate_python(await self.call(ListSessions()))

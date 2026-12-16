@@ -673,6 +673,18 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   (`Hosted.host(settings)`: OpenAI/Anthropic `base_url`, google-genai's `_http_options`) in `hosts`; a model naming no
   host is refused (test models say `model.test`). Not covered: a same-user process (a non-private session with a
   shell) can open control.sock or read the state dir (Lillecarl/aid#4, #44). `aid new-py --private HOST`.
+- Tenants (aid#90, `aid/tenancy.py` pure, docs/multitenancy.md): `Principal(user, groups)` arrives only on control.sock
+  as an extra frame `[principal, request]` (never a request field: the page cannot claim one); aid web sends it for
+  every relayed request (`Client.acting_for`). No frame = operator. `spec.owner` stamped in `_owned`: parent's owner
+  for a child (any sender), else the principal's, else as the operator/plugin sent it. `aid daemon --policy TOML`
+  (roles: `grants` own, `others`, `limits`; bindings by user/group); no policy = every principal is the operator.
+  `_dispatch`: `_access` (person by roles, agent as its session's owner, plugins/operator unrestricted),
+  `_tenant_check` (`tenancy.refusal` by `OPS` scope + `PERSON_NEEDS`; any named session not readable → `not_found`),
+  lists filtered, `GetAccess` (op `access`). Limits (`spec_problems`): engines, models, `confined` (native, sandbox,
+  cwd/writable in roots, `CONFINED_FIELDS` allowlist on a person's create), `max_sessions`; rechecked by `_keep_limits`
+  on SetSandbox/SetModel/cd/approved cd from restricted senders. A principal clears no private session. aid web:
+  events relay `Visible` filters output (list + session topics), HTTP via `acting_for`, `/api/dirs` inside roots.
+  Unconfined roles are as trusted as the operator (#93). Open decisions: #93–#97.
 - Tool ceiling (Lillecarl/aid#50): `NativeSpec.tools`, regexes fullmatched against tool names
   (`offers`); the backend never offers a tool none matches, aid's and plugins' included, so a call to one is an
   unknown tool. Above modes, not one of them: `deny` still offers. Set at creation (`aid new-py --tool`, the create

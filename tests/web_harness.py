@@ -45,6 +45,7 @@ IDLE = {
     "attention": None,
     "parent": None,
     "supervisor": None,
+    "owner": None,
     "private": False,
     "tags": dict[str, str](),
     "hidden": None,

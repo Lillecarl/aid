@@ -119,6 +119,7 @@ export type PageRequest =
   | FindSessions
   | ListAgents
   | ListModels
+  | GetAccess
   | CreateSession
   | GetStatus
   | GetHistory
@@ -174,6 +175,7 @@ export interface AcpSpec {
   inherit_env?: boolean;
   kind: "acp";
   mcp_servers?: McpServersInput;
+  owner?: string | null;
   parent?: string | null;
   permission?: PermissionMode;
   permission_timeout?: number;
@@ -330,6 +332,7 @@ export interface NativeSpec {
   model_settings?: {
     [k: string]: JsonValue;
   };
+  owner?: string | null;
   parent?: string | null;
   permission?: PermissionMode2;
   permission_timeout?: number;
@@ -413,6 +416,7 @@ export interface ClaudeSdkSpec {
   kind: "claude-sdk";
   mcp_servers?: McpServersInput;
   model: string;
+  owner?: string | null;
   parent?: string | null;
   permission?: PermissionMode3;
   permission_timeout?: number;
@@ -829,6 +833,16 @@ export interface FindSessions {
   limit?: number;
   op: "find_sessions";
   query?: string;
+}
+/**
+ * The sender's `Access`.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "GetAccess".
+ */
+export interface GetAccess {
+  id?: string;
+  op: "access";
 }
 /**
  * A page of a session's history: the newest entries before `before`, the oldest after `after`, or the
@@ -1369,6 +1383,7 @@ export interface SessionInfo {
   hidden: string | null;
   kind: AgentKind;
   name: string;
+  owner: string | null;
   parent: string | null;
   permissions: number;
   private: boolean;
@@ -1402,6 +1417,7 @@ export interface SessionStatus {
   mcp_servers: string[];
   model: string | null;
   name: string;
+  owner: string | null;
   parent: string | null;
   pending: number;
   permission: PermissionMode1 | null;

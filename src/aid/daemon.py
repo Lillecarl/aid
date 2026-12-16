@@ -20,7 +20,7 @@ import zmq
 import zmq.asyncio
 from pydantic import TypeAdapter, ValidationError
 
-from aid import events, model_lists, plugin_host, plugins, sandbox, session_query, zap
+from aid import events, model_lists, plugin_host, plugins, sandbox, session_query, tenancy, zap
 from aid.catalog import listing
 from aid.client import spawn_plugin_client
 from aid.control import AGENT_ID_PREFIX, authorize
@@ -32,6 +32,7 @@ from aid.paths import hook_socket
 from aid.plugins import PLUGIN_FILE, Grant, PluginSpec
 from aid.protocol import (
     WORK_TTL,
+    Access,
     AcquireModelSlot,
     AddPlugin,
     AidError,
@@ -52,6 +53,7 @@ from aid.protocol import (
     Event,
     Failure,
     FindSessions,
+    GetAccess,
     GetHistory,
     GetLive,
     GetMcpStatus,
@@ -79,6 +81,7 @@ from aid.protocol import (
     PermissionDecision,
     PermissionEvent,
     PermissionRequest,
+    Principal,
     Prompt,
     PublishSupervision,
     ReceiveMessages,
@@ -168,6 +171,8 @@ OPEN_SESSIONS: Final = b"\0open " + events.SESSIONS
 """The key, never a topic, under which `_published` holds the list plugins without `private` get."""
 SPEC_FILE: Final = "spec.json"
 TOOLS_FILE: Final = "tools.json"
+PRINCIPALS_FILE: Final = "principals.json"
+"""In the state dir: each person aid web relayed for, as last seen (`_saw`)."""
 """The tools the last worker reported, so a stopped session still lists them."""
 WORK_CHECK: Final = 5.0
 """Seconds between looks for expired work turns."""
@@ -274,6 +279,7 @@ class _Session:
             attention=self.attention,
             parent=self.spec.parent,
             supervisor=self.spec.supervisor,
+            owner=self.spec.owner,
             private=is_private(self.spec),
             tags=self.spec.tags,
             hidden=self.hidden,
@@ -350,12 +356,43 @@ class _Session:
             attention=self.attention,
             parent=self.spec.parent,
             supervisor=self.spec.supervisor,
+            owner=self.spec.owner,
             private=is_private(self.spec),
             directory_request=self.directory_request,
             cost={**self.cost, **self.latest},
             context_used=self.context.context_used if self.context else None,
             context_size=self.context.context_size if self.context else None,
         )
+
+
+def _named(request: Request) -> list[str]:
+    """Every session `request` names: the one it acts on and those it links to."""
+    session = getattr(request, "session", None)  # The ops naming one call it `session`.
+    named: list[str | None] = [session if isinstance(session, str) else None]
+    match request:
+        case CreateSession():
+            named += [request.spec.parent, request.spec.supervisor]
+        case SendMessage():
+            named += [request.to, request.sender]
+        case SetSupervisor():
+            named.append(request.supervisor)
+        case PublishSupervision():
+            named.append(request.event.session)
+        case CallPlugin():
+            argument = request.args.get("session")
+            named += [request.caller, argument if isinstance(argument, str) else None]
+        case _:
+            pass
+    return [name for name in named if name is not None]
+
+
+async def _resolved(spec: AgentSpec) -> AgentSpec:
+    """`spec` with its cwd and writable paths resolved, so a link cannot carry them out of a role's roots."""
+    cwd = str(await anyio.Path(spec.cwd).resolve())
+    if not isinstance(spec, NativeSpec) or spec.sandbox is None:
+        return spec.model_copy(update={"cwd": cwd})
+    writable = [str(await anyio.Path(path).resolve()) for path in spec.sandbox.writable]
+    return spec.model_copy(update={"cwd": cwd, "sandbox": spec.sandbox.model_copy(update={"writable": writable})})
 
 
 def supervision_cycle(links: dict[str, str | None], name: str, supervisor: str) -> bool:
@@ -390,6 +427,8 @@ class _Peer:
     plugin: str | None = None
     """The plugin whose key the connection holds; None on the control socket."""
     agent_key: str | None = None
+    principal: Principal | None = None
+    """The person aid web relays for (aid#90): a frame before the request, taken on the control socket only."""
 
     async def send(self, payload: bytes) -> None:
         try:
@@ -431,8 +470,10 @@ class Daemon:
         plugin_dirs: Sequence[Path] | None = None,
         model_slots: Mapping[str, int] | None = None,
         stale_after: float = session_query.STALE_AFTER,
+        policy: tenancy.Policy | None = None,
     ) -> None:
-        """`workers_listen`: endpoints for workers besides `paths.workers`, such as `ws://` for remote ones.
+        """`policy`: roles and bindings for people aid web relays for (aid#90); None treats each as the operator.
+        `workers_listen`: endpoints for workers besides `paths.workers`, such as `ws://` for remote ones.
         `allow_worker_command`: let sessions name their own worker command. It runs as the daemon with the
         session's worker credentials, so only allow it where session creators are trusted.
         `plugin_dirs`: where in-process plugins load from; None means the standard tiers
@@ -441,6 +482,9 @@ class Daemon:
         `stale_after`: seconds a stopped session goes unused before lists hide it as stale."""
         self._paths = paths
         self._stale_after = stale_after
+        self._policy = policy
+        self._principals: dict[str, Principal] = {}
+        """Each person as last seen, by user: their agents act with the groups they last logged in with."""
         self._launcher = launcher
         self._workers_listen = list(workers_listen)
         self._allow_worker_command = allow_worker_command
@@ -498,6 +542,7 @@ class Daemon:
         await anyio.Path(self._paths.runtime_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
         await self._load_sessions()
         await self._load_plugins()
+        await self._load_principals()
         await anyio.Path(self._paths.server_key).write_text(self._keys.server.public)
         self._published = self._state()  # As loaded: a reader's first fetch sees this, so it is no change.
         self._events.bind(self._paths.events)
@@ -599,6 +644,15 @@ class Daemon:
                 on_disk.discard(orphan.name)
                 await self._delete(orphan)
 
+    async def _load_principals(self) -> None:
+        try:
+            known = await anyio.Path(self._paths.state_dir / PRINCIPALS_FILE).read_bytes()
+            self._principals = {p.user: p for p in TypeAdapter(list[Principal]).validate_json(known)}
+        except FileNotFoundError:
+            return
+        except (OSError, ValidationError) as error:
+            log.warning("principals_unreadable", error=str(error))
+
     async def _load_plugins(self) -> None:
         plugins_dir = anyio.Path(self._paths.state_dir) / "plugins"
         if not await plugins_dir.exists():
@@ -647,10 +701,14 @@ class Daemon:
         current[OPEN_SESSIONS] = SessionInfosAdapter.dump_json(self._infos(cleared=False))
         return current
 
-    def _infos(self, *, cleared: bool) -> list[SessionInfo]:
+    def _infos(self, *, cleared: bool, held: Access | None = None) -> list[SessionInfo]:
         """The sessions a viewer sees, most recently active first, each with why lists hide it. Derived over the
-        viewer's own set: a count of hidden ones must not leak the private ones."""
-        infos = [s.info() for s in self._sessions.values() if cleared or not is_private(s.spec)]
+        viewer's own set: a count of hidden ones must not leak the private ones, nor other tenants'."""
+        infos = [
+            s.info()
+            for s in self._sessions.values()
+            if (cleared or not is_private(s.spec)) and (held is None or tenancy.sees(held, s.spec.owner))
+        ]
         annotated = session_query.annotate(infos, now=time.time(), stale_after=self._stale_after)
         return session_query.ordered(annotated)
 
@@ -682,14 +740,20 @@ class Daemon:
         while True:
             frames = await self._clients.sock.recv_multipart()
             client = _Peer(self._clients, frames[0])
-            if len(frames) != 2:  # A DEALER's request is one frame; anything else would end this loop.
+            # A DEALER's request is one frame, or a principal and the request; anything else would end this loop.
+            if len(frames) not in (2, 3):
                 await client.send(encode(Failure(id="", code="invalid_request", message="a request is one frame")))
                 continue
             try:
-                request = decode_request(frames[1])
+                if len(frames) == 3:
+                    client = _Peer(self._clients, frames[0], principal=Principal.model_validate_json(frames[1]))
+                request = decode_request(frames[-1])
             except ValidationError as error:
-                await client.send(encode(Failure(id=request_id(frames[1]), code="invalid_request", message=str(error))))
+                failure = Failure(id=request_id(frames[-1]), code="invalid_request", message=str(error))
+                await client.send(encode(failure))
                 continue
+            if client.principal is not None:
+                await self._saw(client.principal)
             self._tg.start_soon(self._handle, client, request)
 
     @contextlib.asynccontextmanager
@@ -812,24 +876,35 @@ class Daemon:
         await self._publish_changes()
 
     async def _dispatch(self, client: _Peer, request: Request) -> Done | None:
+        actor: str | None = None
         if client.agent_key is not None:
             actor = self._keys.agent_session(client.agent_key)
             if actor is None:
                 raise AidError("unauthenticated", "agent control credentials were revoked")
             request = authorize(request, actor)
+        held = self._access(client, actor)
+        if not held.unrestricted:
+            self._tenant_check(held, request, actor, person=client.principal is not None)
+        tenant = None if held.unrestricted else held
         cleared = self._cleared(client)
         if not cleared:
             self._hide_private(request)
         match request:
             case CreateSession():
-                await self._create(request)
+                await self._create(request, client)
                 return Done(id=request.id, data={"name": request.name})
+            case GetAccess():
+                return Done(id=request.id, data=held.model_dump(mode="json"))
             case ListSessions():
-                return Done(id=request.id, data=[info.model_dump(mode="json") for info in self._infos(cleared=cleared)])
+                infos = self._infos(cleared=cleared, held=tenant)
+                return Done(id=request.id, data=[info.model_dump(mode="json") for info in infos])
             case FindSessions():
                 try:
                     page = session_query.find(
-                        self._infos(cleared=cleared), request.query, limit=request.limit, after=request.after
+                        self._infos(cleared=cleared, held=tenant),
+                        request.query,
+                        limit=request.limit,
+                        after=request.after,
                     )
                 except ValueError as error:
                     raise AidError("bad_query", str(error)) from None
@@ -961,14 +1036,22 @@ class Daemon:
             case ChangeDirectory():
                 session = self._session(request.session)
                 cwd = await self._directory(session, request.cwd)
+                await self._keep_limits(session, session.spec.model_copy(update={"cwd": cwd}), tenant)
                 await self._move(session, cwd)
                 session.directory_request = None  # A person's own move answers what the agent asked.
                 return Done(id=request.id, data={"cwd": cwd})
             case SetSandbox():
-                await self._set_sandbox(self._session(request.session), request.sandbox)
+                session = self._session(request.session)
+                if isinstance(session.spec, NativeSpec):
+                    await self._keep_limits(
+                        session, session.spec.model_copy(update={"sandbox": request.sandbox}), tenant
+                    )
+                await self._set_sandbox(session, request.sandbox)
                 return Done(id=request.id)
             case SetModel():
                 session = self._session(request.session)
+                if isinstance(session.spec, NativeSpec | ClaudeSdkSpec):
+                    await self._keep_limits(session, session.spec.model_copy(update={"model": request.model}), tenant)
                 await self._set_model(session, request.model)
                 if not (session.running and session.sets_model):
                     return Done(id=request.id)
@@ -1023,6 +1106,7 @@ class Daemon:
                     session.directory_request = None
                     await self._tell(session, f"A person declined moving this session to {asked.cwd}.")
                     return Done(id=request.id)
+                await self._keep_limits(session, session.spec.model_copy(update={"cwd": asked.cwd}), tenant)
                 session.directory_request = asked.model_copy(update={"approved": True})
                 await self._settle_directory(session)
                 return Done(id=request.id)
@@ -1112,29 +1196,64 @@ class Daemon:
                 return Done(id=request.id)
 
     def _cleared(self, client: _Peer) -> bool:
-        """Whether `client` sees private sessions: the operator, a plugin holding `private`, a private session."""
+        """Whether `client` sees private sessions: the operator, a plugin holding `private`, a private session. A
+        person only while the daemon runs without a policy, when each is the operator."""
         if client.agent_key is not None:
             return self._private(self._keys.agent_session(client.agent_key))
+        if client.principal is not None:
+            return self._policy is None
         return client.plugin is None or self._plugin_private(client.plugin)
+
+    def _access(self, client: _Peer, actor: str | None) -> Access:
+        """What `client` may do: a person by their roles, an agent as its session's owner, the rest as the
+        operator. Plugins act for nobody (docs/multitenancy.md)."""
+        if client.principal is not None:
+            return tenancy.access(self._policy, client.principal)
+        if actor is not None and (session := self._sessions.get(actor)) is not None and session.spec.owner:
+            owner = session.spec.owner
+            return tenancy.access(self._policy, self._principals.get(owner, Principal(user=owner)))
+        return Access(user=None, unrestricted=True)
+
+    def _tenant_check(self, held: Access, request: Request, actor: str | None, *, person: bool) -> None:
+        """Refuse what `held` may not do: a person's op by its grants; for anyone, naming a session they cannot
+        read, as `not_found`. An agent always reaches its own session."""
+        owners = {name: session.spec.owner for name, session in self._sessions.items()}
+        if person and (refused := tenancy.refusal(held, request, owners)) is not None:
+            raise AidError(*refused)
+        for name in _named(request):
+            if name != actor and name in owners and not tenancy.sees(held, owners[name]):
+                raise AidError("not_found", f"no session named {name!r}")
+
+    async def _keep_limits(self, session: _Session, spec: AgentSpec, held: Access | None) -> None:
+        """Refuse a change a restricted sender makes that leaves the owner's limits. The operator's and plugins'
+        changes pass: the operator decides, and plugins act for it."""
+        owner = session.spec.owner
+        if held is None or owner is None or self._policy is None:
+            return
+        spec = await _resolved(spec)
+        principal = self._principals.get(owner, Principal(user=owner))
+        held_now = sum(1 for s in self._sessions.values() if s.spec.owner == owner) - 1
+        if (why := tenancy.permits(self._policy, principal, spec, held=held_now, whole=False)) is not None:
+            raise AidError("forbidden", why)
+
+    async def _saw(self, principal: Principal) -> None:
+        """Keep a person's groups for their agents, on disk too: an agent acts before its person logs in again."""
+        if self._principals.get(principal.user) == principal:
+            return
+        self._principals[principal.user] = principal
+        known = TypeAdapter(list[Principal]).dump_json(list(self._principals.values()))
+        try:
+            await anyio.Path(self._paths.state_dir).mkdir(parents=True, exist_ok=True)
+            await anyio.Path(self._paths.state_dir / PRINCIPALS_FILE).write_bytes(known)
+        except OSError:
+            log.exception("principals_write_failed")
 
     def _hide_private(self, request: Request) -> None:
         """Refuse a request naming a private session as if it did not exist: a refusal would confirm the name."""
-        named: list[str | None] = [getattr(request, "session", None)]
-        match request:
-            case CreateSession():
-                if is_private(request.spec):
-                    raise AidError("forbidden", "only the operator, private sessions and private plugins make one")
-                named += [request.spec.parent, request.spec.supervisor]
-            case SendMessage():
-                named += [request.to, request.sender]
-            case SetSupervisor():
-                named.append(request.supervisor)
-            case PublishSupervision():
-                named.append(request.event.session)
-            case _:
-                pass
-        for name in named:
-            if isinstance(name, str) and self._private(name):
+        if isinstance(request, CreateSession) and is_private(request.spec):
+            raise AidError("forbidden", "only the operator, private sessions and private plugins make one")
+        for name in _named(request):
+            if self._private(name):
                 raise AidError("not_found", f"no session named {name!r}")
 
     def _private(self, name: str | None) -> bool:
@@ -1255,9 +1374,10 @@ class Daemon:
         if is_private(spec) and not is_private(self._sessions[supervisor].spec):
             raise AidError("private", f"private session {name!r} needs a private supervisor, not {supervisor!r}")
 
-    async def _create(self, request: CreateSession) -> None:
+    async def _create(self, request: CreateSession, client: _Peer) -> None:
         if request.name in self._sessions:
             raise AidError("exists", f"session {request.name!r} already exists")
+        request = await self._owned(request, client)
         self._check_supervisor(request.name, request.spec)
         if (parent := request.spec.parent) is not None:
             if parent not in self._sessions:
@@ -1277,6 +1397,31 @@ class Daemon:
             if self._forget(session):
                 await self._remove_files(session.name)
             raise
+
+    async def _owned(self, request: CreateSession, client: _Peer) -> CreateSession:
+        """`request` with its owner stamped, checked against the owner's limits. A child takes its parent's owner,
+        whoever creates it; a person's own session is theirs; the operator and plugins name one or none. A
+        person's create is checked whole, a plugin's child for what it can move (`tenancy.spec_problems`)."""
+        spec = request.spec
+        parent = self._sessions.get(spec.parent) if spec.parent is not None else None
+        if parent is not None:
+            owner = parent.spec.owner
+        elif client.principal is not None:
+            owner = client.principal.user
+        else:
+            owner = spec.owner
+        spec = spec.model_copy(update={"owner": owner})
+        checked = client.principal is not None or (client.plugin is not None and parent is not None)
+        if owner is not None and self._policy is not None and checked:
+            person = client.principal
+            principal = person if person is not None and person.user == owner else self._principals.get(owner)
+            principal = principal or Principal(user=owner)
+            count = sum(1 for s in self._sessions.values() if s.spec.owner == owner)
+            whole = client.principal is not None
+            why = tenancy.permits(self._policy, principal, await _resolved(spec), held=count, whole=whole)
+            if why is not None:
+                raise AidError("forbidden", why)
+        return request.model_copy(update={"spec": spec})
 
     async def _send_message(self, request: SendMessage) -> None:
         session = self._session(request.to)
@@ -2010,6 +2155,7 @@ async def run(
     workers_listen: Sequence[str] = (),
     allow_worker_command: bool = False,
     model_slots: Mapping[str, int] | None = None,
+    policy: tenancy.Policy | None = None,
 ) -> None:
     await Daemon(
         paths,
@@ -2017,4 +2163,5 @@ async def run(
         workers_listen=workers_listen,
         allow_worker_command=allow_worker_command,
         model_slots=model_slots,
+        policy=policy,
     ).serve()

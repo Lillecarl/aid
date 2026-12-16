@@ -182,6 +182,9 @@ class _Spec(BaseModel):
     Chat plugins leave such a session out; a person follows it through the parent."""
     tags: dict[TagKey, TagValue] = Field(default_factory=dict[str, str])
     """Free-form labels for people and plugins to sort sessions by; aid itself acts on none."""
+    owner: str | None = None
+    """The person whose session this is (aid#90), None for the operator's. The daemon stamps it at create from
+    the request's principal, or from the parent; only the operator and plugins name one themselves."""
 
     @model_validator(mode="before")
     @classmethod

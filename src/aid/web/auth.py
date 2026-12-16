@@ -13,10 +13,12 @@ from urllib.parse import urlsplit
 
 import structlog
 from authlib.integrations.starlette_client import OAuth, OAuthError
+from pydantic import JsonValue
 from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse
 
+from aid.protocol import Principal
+
 if TYPE_CHECKING:
-    from pydantic import JsonValue
     from starlette.requests import HTTPConnection, Request
     from starlette.responses import Response
 
@@ -36,6 +38,10 @@ class OidcConfig:
     base_url: str
     """Where browsers reach aid, such as https://aid.example.com. The redirect URI is this plus /auth/callback."""
     allowed_emails: frozenset[str]
+    groups_claim: str = "groups"
+    """The claim naming a person's groups, for the daemon's policy bindings (docs/multitenancy.md)."""
+    scopes: tuple[str, ...] = ()
+    """Scopes asked for beside `openid email profile`, such as `groups`."""
 
     @property
     def redirect_uri(self) -> str:
@@ -46,6 +52,11 @@ class OidcConfig:
 class User:
     email: str
     name: str
+    groups: tuple[str, ...] = ()
+
+    def principal(self) -> Principal:
+        """Who the daemon hears aid web relay for."""
+        return Principal(user=self.email, groups=list(self.groups))
 
 
 def make_oauth(config: OidcConfig) -> Any:
@@ -55,7 +66,7 @@ def make_oauth(config: OidcConfig) -> Any:
         server_metadata_url=config.issuer.rstrip("/") + "/.well-known/openid-configuration",
         client_id=config.client_id,
         client_secret=config.client_secret,
-        client_kwargs={"scope": "openid email profile", "code_challenge_method": "S256"},
+        client_kwargs={"scope": " ".join(["openid email profile", *config.scopes]), "code_challenge_method": "S256"},
     )
     return cast(Any, oauth.oidc)  # pyright: ignore[reportUnknownMemberType] -- authlib is untyped
 
@@ -68,9 +79,24 @@ def allowed(claims: dict[str, JsonValue], config: OidcConfig) -> str | None:
     return email if email.lower() in config.allowed_emails else None
 
 
+def groups(claims: dict[str, JsonValue], claim: str) -> tuple[str, ...]:
+    """The groups `claim` lists: a list of strings, or one string; anything else is none."""
+    found = claims.get(claim)
+    if isinstance(found, str):
+        return (found,)
+    return tuple(g for g in found if isinstance(g, str)) if isinstance(found, list) else ()
+
+
 def current_user(connection: HTTPConnection) -> User | None:
     data = connection.session.get(USER_KEY)
-    return User(**cast(dict[str, str], data)) if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    fields = cast(dict[str, JsonValue], data)
+    email, name, listed = fields.get("email"), fields.get("name"), fields.get("groups")
+    if not isinstance(email, str) or not isinstance(name, str):
+        return None
+    found = tuple(g for g in listed if isinstance(g, str)) if isinstance(listed, list) else ()
+    return User(email=email, name=name, groups=found)
 
 
 def same_origin(connection: HTTPConnection, config: OidcConfig) -> bool:
@@ -118,7 +144,11 @@ async def callback(request: Request) -> Response:
         log.warning("login_refused", email=claims.get("email"))
         return PlainTextResponse("this account may not use aid", status_code=403)
     request.session.clear()
-    request.session[USER_KEY] = {"email": email, "name": str(claims.get("name") or email)}
+    request.session[USER_KEY] = {
+        "email": email,
+        "name": str(claims.get("name") or email),
+        "groups": list(groups(claims, config.groups_claim)),
+    }
     request.session[CSRF_KEY] = secrets.token_urlsafe(32)
     log.info("login", email=email)
     return RedirectResponse("/", status_code=303)

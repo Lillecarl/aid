@@ -81,7 +81,10 @@ type Endpoint = Callable[[Request], Awaitable[Response]]
 
 
 def _client(request: Request) -> Client:
-    return request.app.state.client
+    """The daemon, acting for the logged-in person (aid#90): it answers only for sessions they may read."""
+    client: Client = request.app.state.client
+    user = auth.current_user(request)
+    return client if user is None else client.acting_for(user.principal())
 
 
 def api(endpoint: Endpoint) -> Endpoint:
@@ -128,7 +131,14 @@ async def dirs(request: Request) -> Response:
     """The working directory a new session starts from, and the directories what was typed can go on to."""
     query = PathQuery.model_validate(dict(request.query_params))
     prefix: str = request.app.state.cwd_prefix
-    found = await files.complete_dirs(query.path, str(Path.home())) if query.path else []
+    held = await _client(request).access()
+    if held.roots:
+        # A confined role completes inside its roots only: the host's home is not theirs to browse.
+        prefix = held.roots[0].rstrip("/") + "/"
+        inside = await anyio.to_thread.run_sync(files.within, query.path, held.roots)
+        found = await files.complete_dirs(query.path, prefix) if query.path and inside else []
+    else:
+        found = await files.complete_dirs(query.path, str(Path.home())) if query.path else []
     return JSONResponse(files.DirCompletions(prefix=prefix, dirs=found).model_dump(mode="json"))
 
 

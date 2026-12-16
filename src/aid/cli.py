@@ -17,7 +17,7 @@ import anyio.to_thread
 import structlog
 from pydantic import TypeAdapter, ValidationError
 
-from aid import daemon, guard, plugin_host, speech
+from aid import daemon, guard, plugin_host, speech, tenancy
 from aid.client import LoopExit, connect, register_plugin
 from aid.discovery import discover
 from aid.launcher import PRELOAD, CommandLauncher, ForkserverLauncher, WorkerArgs, process_main
@@ -138,6 +138,13 @@ def _parser() -> argparse.ArgumentParser:
         default=[],
         help="at most N requests to model host HOST at once, across all sessions (a self-hosted server); repeatable",
     )
+    daemon_cmd.add_argument(
+        "--policy",
+        type=Path,
+        metavar="FILE",
+        help="roles and bindings (TOML) for the people aid web relays for (docs/multitenancy.md); without one, "
+        "each is the operator",
+    )
     sub.add_parser("worker", help="run one worker; `aid daemon --worker-command` starts it and sends its arguments")
     sessions = sub.add_parser("list", help="list sessions, the most recently active first, without hidden ones")
     sessions.add_argument(
@@ -167,6 +174,17 @@ def _parser() -> argparse.ArgumentParser:
     web.add_argument("--assets", default=os.environ.get(ENV_ASSETS), help=f"the built UI (default: ${ENV_ASSETS})")
     web.add_argument(
         "--allow-email", action="append", required=True, help="a verified email that may log in; repeat for more"
+    )
+    web.add_argument(
+        "--oidc-groups-claim",
+        default="groups",
+        help="the ID token claim listing a person's groups, for the daemon's --policy bindings (default: groups)",
+    )
+    web.add_argument(
+        "--oidc-scope",
+        action="append",
+        default=[],
+        help="another scope to ask the provider for, such as groups; repeatable",
     )
     web.add_argument(
         "--speech-model",
@@ -1146,6 +1164,10 @@ def _model_slots(given: list[str]) -> dict[str, int]:
 
 async def _serve(args: argparse.Namespace) -> None:
     launcher = _launcher(args)
+    try:
+        policy = tenancy.load_policy(args.policy) if args.policy is not None else None
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"aid daemon: --policy {args.policy}: {error}") from None
     async with anyio.create_task_group() as tg:
         tg.start_soon(
             partial(
@@ -1155,6 +1177,7 @@ async def _serve(args: argparse.Namespace) -> None:
                 workers_listen=args.workers_listen,
                 allow_worker_command=args.allow_worker_command,
                 model_slots=_model_slots(args.model_slots),
+                policy=policy,
             )
         )
         with anyio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as signals:
@@ -1184,6 +1207,8 @@ async def _web(args: argparse.Namespace) -> None:
         client_secret=_secret(ENV_CLIENT_SECRET),
         base_url=args.base_url or f"http://{args.bind}",
         allowed_emails=frozenset(email.lower() for email in args.allow_email),
+        groups_claim=args.oidc_groups_claim,
+        scopes=tuple(args.oidc_scope),
     )
     assets = Path(args.assets) if args.assets else None
     # About a second, once, before aid web listens.

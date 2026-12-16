@@ -249,6 +249,36 @@ class ListModels(_Request):
     provider: str | None = None
 
 
+class Principal(_Message):
+    """The person a request comes from (aid#90): aid web's logged-in user, as a frame before the request on the
+    control socket. No such frame: the operator."""
+
+    user: Annotated[str, Field(min_length=1, max_length=320)]
+    """The verified email aid web logged them in with."""
+    groups: list[str] = Field(default_factory=list[str])
+
+
+class Access(_Message):
+    """What a principal may do (`aid.tenancy.access`): grants over their own sessions and over everyone else's."""
+
+    user: str | None
+    """None: the operator."""
+    unrestricted: bool
+    """The operator, or any principal while the daemon runs without a policy."""
+    roles: list[str] = Field(default_factory=list[str])
+    own: list[Grant] = Field(default_factory=list[Grant])
+    others: list[Grant] = Field(default_factory=list[Grant])
+    """Over sessions they do not own, the operator's included."""
+    roots: list[str] = Field(default_factory=list[str])
+    """Where a confined role's sessions may work; empty when no role is confined."""
+
+
+class GetAccess(_Request):
+    """The sender's `Access`."""
+
+    op: Literal["access"] = "access"
+
+
 class GetHistory(_Request):
     """A page of a session's history: the newest entries before `before`, the oldest after `after`, or the
     newest of all when neither is given."""
@@ -707,7 +737,8 @@ type Request = Annotated[
     | PublishSupervision
     | ListModelSlots
     | AcquireModelSlot
-    | ReleaseModelSlot,
+    | ReleaseModelSlot
+    | GetAccess,
     Field(discriminator="op"),
 ]
 
@@ -1140,6 +1171,8 @@ class SessionInfo(_Message):
     """The spec's `parent`: the session this one works for."""
     supervisor: str | None = None
     """The spec's `supervisor`: the session watching this one."""
+    owner: str | None = None
+    """The spec's `owner`: the person whose session it is; None, the operator's."""
     private: bool = False
     """The spec sets `private`: only the operator, `private` plugins and private sessions see this one."""
     tags: dict[str, str] = Field(default_factory=dict[str, str])
@@ -1225,6 +1258,8 @@ class SessionStatus(_Message):
     """The spec's `parent`: the session this one works for."""
     supervisor: str | None = None
     """The spec's `supervisor`: the session watching this one, and answering its supervisor-mode requests."""
+    owner: str | None = None
+    """The spec's `owner`."""
     private: bool = False
     """The spec sets `private`."""
     directory_request: DirectoryRequest | None = None

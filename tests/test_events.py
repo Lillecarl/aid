@@ -120,6 +120,7 @@ async def test_the_daemon_publishes_changes(daemon: Paths, tmp_path: Path) -> No
             "attention": None,
             "parent": None,
             "supervisor": None,
+            "owner": None,
             "private": False,
             "tags": {},
             "hidden": None,

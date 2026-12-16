@@ -123,6 +123,19 @@ def _complete(typed: str, home: str) -> list[str]:
     return [f"{parent}/{name}/" for name in names[:MAX_COMPLETIONS]]
 
 
+def within(typed: str, roots: list[str]) -> bool:
+    """Whether the directory `_complete` would list for `typed` lies inside one of `roots` (aid#90); `~` is the
+    first root. Links resolved, so one cannot list a directory outside."""
+    if typed == "~" or typed.startswith("~/"):
+        typed = roots[0] + typed[1:]
+    parent = os.path.realpath(typed.rpartition("/")[0] or "/")
+    for root in roots:
+        real = os.path.realpath(root)
+        if parent == real or parent.startswith(real.rstrip("/") + "/"):
+            return True
+    return False
+
+
 async def complete_dirs(typed: str, home: str) -> list[str]:
     return await anyio.to_thread.run_sync(_complete, typed, home)
 

@@ -11,8 +11,9 @@ Origin, and runs no ZAP on bare ZWS2.0 (4.3.5, ws_engine.cpp).
 - `/api/zws/events`: a SUB on the daemon's events (`aid.events`). A frame `\\x01topic` subscribes, `\\x00topic`
   unsubscribes, as in ZMTP 3.0.
 
-A WebSocket stays authorised for its life: a logout does not close one already open. The daemon sees aid web, not the
-person; nothing names them to it yet.
+A WebSocket stays authorised for its life: a logout does not close one already open, and a role change reaches it at
+the next connection. The daemon hears the person as a principal frame before each request (aid#90); for one its
+policy restricts, the events relay passes on only their sessions (`Visible`).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import uuid
+from collections import Counter
 from typing import TYPE_CHECKING, Annotated, Final
 
 import anyio
@@ -28,6 +30,8 @@ import zmq.asyncio
 from pydantic import Field, TypeAdapter, ValidationError
 from starlette.websockets import WebSocketDisconnect
 
+from aid import tenancy
+from aid.events import SESSIONS, topic_session
 from aid.protocol import (
     AnswerDirectory,
     AnswerPermission,
@@ -40,6 +44,7 @@ from aid.protocol import (
     Event,
     Failure,
     FindSessions,
+    GetAccess,
     GetHistory,
     GetLive,
     GetMcpStatus,
@@ -53,6 +58,7 @@ from aid.protocol import (
     Prompt,
     ReconnectMcp,
     Rewind,
+    SessionInfosAdapter,
     SetHidden,
     SetModel,
     SetPermissions,
@@ -74,6 +80,7 @@ if TYPE_CHECKING:
     from starlette.websockets import WebSocket
 
     from aid.client import Client
+    from aid.protocol import Access
 
 SUBPROTOCOL: Final = "ZWS2.0"
 MORE: Final = 0x01
@@ -94,6 +101,7 @@ type PageRequest = Annotated[
     | FindSessions
     | ListAgents
     | ListModels
+    | GetAccess
     | CreateSession
     | GetStatus
     | GetHistory
@@ -253,8 +261,10 @@ async def _relay(
 
 
 async def control(websocket: WebSocket) -> None:
-    if (link := await _accept(websocket)) is None:
+    if (link := await _accept(websocket)) is None or (user := auth.current_user(websocket)) is None:
         return
+    # Before every request, as a frame of its own: the page cannot name one, since no request model has the field.
+    principal = encode(user.principal())
     client: Client = websocket.app.state.client
     # The daemon's request id for each of the page's. The daemon routes replies and names turns by request id,
     # whichever client sent it, so a page that chose one could take another client's replies.
@@ -278,7 +288,7 @@ async def control(websocket: WebSocket) -> None:
                     daemon_request = request.as_call()
                 case _:
                     daemon_request = request
-            await sock.send(encode(daemon_request.model_copy(update={"id": ours})))
+            await sock.send_multipart([principal, encode(daemon_request.model_copy(update={"id": ours}))])  # pyright: ignore[reportUnknownMemberType] -- pyzmq types msg_parts as a bare Sequence
 
         def forward(parts: list[bytes]) -> list[bytes] | None:
             reply = decode_reply(parts[0])
@@ -290,19 +300,59 @@ async def control(websocket: WebSocket) -> None:
         await _relay(link, sock, handle, forward)
 
 
+class Visible:
+    """What one person's events relay passes on (aid#90): topics they subscribed to, of sessions they may read, and
+    the session list cut to those. It filters what goes out, not what is subscribed, so no prefix widens it."""
+
+    def __init__(self, held: Access, names: set[str]) -> None:
+        self.held = held
+        self.names = names
+        self.prefixes: Counter[bytes] = Counter()
+
+    def subscribed(self, topic: bytes) -> bool:
+        return any(topic.startswith(prefix) for prefix, count in self.prefixes.items() if count > 0)
+
+    def forward(self, parts: list[bytes]) -> list[bytes] | None:
+        if len(parts) != 2:
+            return None
+        topic, payload = parts
+        if topic.startswith(SESSIONS):
+            infos = [i for i in SessionInfosAdapter.validate_json(payload) if tenancy.sees(self.held, i.owner)]
+            self.names = {info.name for info in infos}
+            return [topic, SessionInfosAdapter.dump_json(infos)] if self.subscribed(topic) else None
+        name = topic_session(topic)
+        return parts if name in self.names and self.subscribed(topic) else None
+
+
 async def events(websocket: WebSocket) -> None:
-    if (link := await _accept(websocket)) is None:
-        return
     client: Client = websocket.app.state.client
     async with client.open_socket(zmq.SUB) as sock:
+        # Before accepting: an accepted socket must reach `_relay` at once, where shutdown can close it.
+        visible: Visible | None = None
+        if (user := auth.current_user(websocket)) is not None:
+            held = await client.acting_for(user.principal()).access()
+            if not held.unrestricted:
+                # The list, always: it says which sessions this person may read. Then the baseline, after subscribing.
+                sock.setsockopt(zmq.SUBSCRIBE, SESSIONS)
+                listed = await client.acting_for(user.principal()).sessions()
+                visible = Visible(held, {info.name for info in listed})
+        if (link := await _accept(websocket)) is None:
+            return
 
         async def handle(parts: list[bytes]) -> None:
             for part in parts:
                 if part[:1] == bytes([SUBSCRIBE]):
                     sock.setsockopt(zmq.SUBSCRIBE, part[1:])
+                    if visible is not None:
+                        visible.prefixes[part[1:]] += 1
                 elif part[:1] == bytes([UNSUBSCRIBE]):
                     sock.setsockopt(zmq.UNSUBSCRIBE, part[1:])
+                    if visible is not None:
+                        visible.prefixes[part[1:]] -= 1
                 else:
                     raise ProtocolError("an events frame subscribes (\\x01) or unsubscribes (\\x00)")
 
-        await _relay(link, sock, handle)
+        if visible is None:
+            await _relay(link, sock, handle)
+        else:
+            await _relay(link, sock, handle, visible.forward)
