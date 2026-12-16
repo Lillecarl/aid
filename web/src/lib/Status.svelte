@@ -98,6 +98,8 @@
     <dd>{#if status.agent_session}<code>{status.agent_session}</code>{:else}none{/if}</dd>
     <dt>Runs</dt>
     <dd><code>{status.runs}</code></dd>
+    <dt>Owner</dt>
+    <dd data-testid="status-owner">{status.owner ?? "the operator"}</dd>
     <dt>Directory</dt>
     <dd><code>{status.cwd}</code></dd>
     <dt>MCP servers</dt>

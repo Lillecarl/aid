@@ -1,5 +1,75 @@
 {
   "$defs": {
+    "Access": {
+      "additionalProperties": false,
+      "description": "What a principal may do (`aid.tenancy.access`): grants over their own sessions and over everyone else's.",
+      "properties": {
+        "budget": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "others": {
+          "items": {
+            "$ref": "#/$defs/Grant"
+          },
+          "type": "array"
+        },
+        "own": {
+          "items": {
+            "$ref": "#/$defs/Grant"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roots": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "spent": {
+          "default": 0.0,
+          "type": "number"
+        },
+        "unrestricted": {
+          "type": "boolean"
+        },
+        "user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "user",
+        "unrestricted",
+        "roles",
+        "own",
+        "others",
+        "roots",
+        "budget",
+        "spent"
+      ],
+      "title": "Access",
+      "type": "object"
+    },
     "AcpSpec": {
       "additionalProperties": false,
       "description": "An external ACP agent, such as `claude-agent-acp` or `opencode acp`.",
@@ -3143,6 +3213,9 @@
     "Received": {
       "description": "What aid web sends the page. Only the definitions matter; this model names them.",
       "properties": {
+        "access": {
+          "$ref": "#/$defs/Access"
+        },
         "agent_catalog": {
           "$ref": "#/$defs/AgentCatalog"
         },
@@ -3208,7 +3281,8 @@
         "file_entry",
         "file_view",
         "dir_completions",
-        "page_reply"
+        "page_reply",
+        "access"
       ],
       "title": "Received",
       "type": "object"

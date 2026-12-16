@@ -2,6 +2,11 @@
 
 /**
  * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "Grant".
+ */
+export type Grant = "read" | "prompt" | "message" | "permissions" | "manage" | "supervise" | "private";
+/**
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "HookMatch".
  */
 export type HookMatch = string;
@@ -29,11 +34,6 @@ export type PermissionMode = "allow" | "deny" | "ask" | "supervisor" | "ask_supe
  * via the `definition` "PermissionMode".
  */
 export type PermissionMode1 = "allow" | "deny" | "ask" | "supervisor" | "ask_supervisor";
-/**
- * This interface was referenced by `AidProtocol`'s JSON-Schema
- * via the `definition` "Grant".
- */
-export type Grant = "read" | "prompt" | "message" | "permissions" | "manage" | "supervise" | "private";
 /**
  * This interface was referenced by `AidProtocol`'s JSON-Schema
  * via the `definition` "AgentKind".
@@ -154,6 +154,22 @@ export type Delivery2 = "interrupt" | "wait_for_turn";
 
 export interface AidProtocol {
   [k: string]: unknown;
+}
+/**
+ * What a principal may do (`aid.tenancy.access`): grants over their own sessions and over everyone else's.
+ *
+ * This interface was referenced by `AidProtocol`'s JSON-Schema
+ * via the `definition` "Access".
+ */
+export interface Access {
+  budget: number | null;
+  others: Grant[];
+  own: Grant[];
+  roles: string[];
+  roots: string[];
+  spent: number;
+  unrestricted: boolean;
+  user: string | null;
 }
 /**
  * An external ACP agent, such as `claude-agent-acp` or `opencode acp`.
@@ -1356,6 +1372,7 @@ export interface QueuedMessage {
  * via the `definition` "Received".
  */
 export interface Received {
+  access: Access;
   agent_catalog: AgentCatalog;
   dir_completions: DirCompletions;
   file_entry: Entry;

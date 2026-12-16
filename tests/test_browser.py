@@ -625,6 +625,9 @@ async def test_status_shows_accumulated_cost(page: Page, session_daemon: Paths, 
     cost = page.get_by_test_id("status-cost")
     await cost.wait_for(timeout=TIMEOUT * 1000)
     assert await cost.text_content() == "0.50 USD"
+    # Made by the operator (the test's control socket), not by the logged-in person; no policy, so no meter.
+    assert await page.get_by_test_id("status-owner").text_content() == "the operator"
+    assert await page.get_by_test_id("user-spend").count() == 0
 
 
 async def test_permissions_tab_sets_checked_tools(page: Page, session_daemon: Paths, tmp_path: Path) -> None:

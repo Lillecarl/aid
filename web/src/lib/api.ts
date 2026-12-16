@@ -4,6 +4,7 @@
 // on /api/zws/events. What aid web answers itself (the login, files, speech) stays plain HTTP.
 
 import type {
+  Access,
   AgentCatalog,
   AgentSpec,
   Delivery,
@@ -312,6 +313,9 @@ export const agents = async (): Promise<AgentCatalog> =>
 /** Model providers, and with `provider` the models it serves. Fetched afresh from a subprocess each call. */
 export const models = async (provider?: string): Promise<ModelListing> =>
   (await call({ op: "models", provider: provider ?? null })) as ModelListing;
+
+/** What the logged-in person may do, and their spend this month (aid#90). */
+export const access = async (): Promise<Access> => (await call({ op: "access" })) as Access;
 
 export const sessions = async (): Promise<SessionInfo[]> =>
   (await call({ op: "list" })) as SessionInfo[];

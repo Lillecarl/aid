@@ -9,6 +9,20 @@
   import { matches, parseFilter } from "./lib/tags";
 
   let email = $state("");
+  let held: api.Access | null = $state(null);
+  const spend = $derived(spendLine(held));
+  const overBudget = $derived(spentAll(held));
+
+  function spentAll(a: api.Access | null): boolean {
+    return a !== null && !a.unrestricted && a.budget !== null && a.spent >= a.budget;
+  }
+
+  // The month's spend, for a person under a policy; the operator and a daemon without one have no meter.
+  function spendLine(a: api.Access | null): string {
+    if (a === null || a.unrestricted) return "";
+    const spent = `$${a.spent.toFixed(2)}`;
+    return a.budget === null ? `${spent} this month` : `${spent} of $${a.budget.toFixed(2)} this month`;
+  }
   let list: SessionInfo[] = $state([]);
   let current: string | null = $state(null);
   let error = $state("");
@@ -49,8 +63,15 @@
   onMount(() => {
     void api.me().then((me) => (email = me.email));
     // Sessions start, stop and appear from other pages and the CLI too, so the list follows the daemon.
+    // Each turn's start and end changes the list, so spend refreshes with it.
     return api.followSessions(
-      (sessions) => (list = sessions),
+      (sessions) => {
+        list = sessions;
+        void api.access().then(
+          (a) => (held = a),
+          () => (held = null),
+        );
+      },
       (problem) => (error = problem),
     );
   });
@@ -59,6 +80,7 @@
 <header>
   <strong>aid</strong>
   <span class="who" data-testid="user-email">{email}</span>
+  {#if spend}<span class="spend" class:over={overBudget} data-testid="user-spend">{spend}</span>{/if}
   <button type="button" onclick={logout}>Log out</button>
 </header>
 <main>
@@ -121,6 +143,12 @@
   .who {
     margin-left: auto;
     color: var(--muted);
+  }
+  .spend {
+    color: var(--muted);
+  }
+  .spend.over {
+    color: var(--bad);
   }
   main {
     display: grid;

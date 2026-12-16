@@ -17,6 +17,7 @@ from pydantic import BaseModel, JsonValue
 from pydantic.json_schema import GenerateJsonSchema, models_json_schema
 
 from aid.protocol import (
+    Access,
     AgentCatalog,
     HistoryEntry,
     HistoryItem,
@@ -54,6 +55,7 @@ class Received(BaseModel):
     file_view: FileView
     dir_completions: DirCompletions
     page_reply: PageReply
+    access: Access
 
 
 class Sent(BaseModel):
