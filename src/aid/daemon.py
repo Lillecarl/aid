@@ -99,6 +99,7 @@ from aid.protocol import (
     SetAttention,
     SetHidden,
     SetModel,
+    SetOwner,
     SetPermissions,
     SetPlan,
     SetSandbox,
@@ -1094,6 +1095,9 @@ class Daemon:
             case SetTags():
                 await self._set_tags(self._session(request.session), request.tags)
                 return Done(id=request.id)
+            case SetOwner():
+                await self._set_owner(self._session(request.session), request.owner)
+                return Done(id=request.id)
             case WithdrawMessage():
                 await self._session(request.session).inbox.withdraw(request.seq, uuid.uuid4().hex)
                 return Done(id=request.id)
@@ -1806,6 +1810,20 @@ class Daemon:
                 anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE, AgentSpecAdapter.dump_json(spec)
             )
             session.spec = spec
+
+    async def _set_owner(self, root: _Session, owner: str | None) -> None:
+        """`root` and every session under it change hands together: a child always has its parent's owner."""
+        tree = {root.name}
+        while grown := {s.name for s in self._sessions.values() if s.spec.parent in tree} - tree:
+            tree |= grown
+        for name in sorted(tree):
+            session = self._sessions[name]
+            async with session.spec_lock:
+                spec = session.spec.model_copy(update={"owner": owner})
+                await write_whole(
+                    anyio.Path(self._paths.session_dir(session.name)) / SPEC_FILE, AgentSpecAdapter.dump_json(spec)
+                )
+                session.spec = spec
 
     async def _settle_restart(self, session: _Session) -> None:
         """Restart a worker whose spec changed under it, once no turn runs; then deliver what waits."""

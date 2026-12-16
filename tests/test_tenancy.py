@@ -252,6 +252,26 @@ async def test_people_see_and_drive_only_their_own_sessions(
                 await agent.send_message("a1.child", "fine")
 
 
+async def test_the_operator_gives_a_session_and_its_children_to_a_person(
+    tenants: tuple[Paths, RecordingLauncher], tmp_path: Path
+) -> None:
+    paths, _ = tenants
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(paths) as control:
+            alice = control.acting_for(ALICE)
+            await control.create("old", py_spec(tmp_path, "agents:echo"))
+            await control.create("old.child", py_spec(tmp_path, "agents:echo").model_copy(update={"parent": "old"}))
+            assert await alice.sessions() == []
+            with pytest.raises(AidError, match="the operator's"):
+                await alice.session("old").set_owner(ALICE.user)
+            await control.session("old").set_owner(ALICE.user)
+            assert sorted(i.name for i in await alice.sessions()) == ["old", "old.child"]
+            await control.session("old").set_owner(None)
+            assert await alice.sessions() == []
+        saved = NativeSpec.model_validate_json((paths.session_dir("old.child") / "spec.json").read_bytes())
+        assert saved.owner is None
+
+
 async def test_a_confined_person_cannot_create_what_runs_outside_the_sandbox(
     tenants: tuple[Paths, RecordingLauncher], tmp_path: Path
 ) -> None:

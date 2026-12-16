@@ -211,6 +211,15 @@ class SetTags(_Request):
     tags: dict[TagKey, TagValue | None]
 
 
+class SetOwner(_Request):
+    """Give a session and its descendants to a person (aid#90): `spec.owner`, None for the operator. Only the
+    operator sends it: a session made before a policy, or one a person left, gets an owner this way."""
+
+    op: Literal["owner"] = "owner"
+    session: str
+    owner: str | None
+
+
 class RequestDirectory(_Request):
     """An agent asks to move its own session (`ChangeDirectory`). A person answers with `AnswerDirectory`, under
     every permission mode; an approved move waits for the running turn to end. A newer request replaces one still
@@ -703,6 +712,7 @@ type Request = Annotated[
     | SetSandbox
     | SetSupervisor
     | SetTags
+    | SetOwner
     | SetHidden
     | FindSessions
     | OpenWork

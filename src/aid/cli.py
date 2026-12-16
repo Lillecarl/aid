@@ -451,6 +451,10 @@ def _parser() -> argparse.ArgumentParser:
     tag.add_argument("name")
     tag.add_argument("tags", nargs="*", metavar="KEY=VALUE", help="KEY= removes the tag; tags not named stay")
 
+    owner = sub.add_parser("owner", help="give a session and its descendants to a person (their login email)")
+    owner.add_argument("name")
+    owner.add_argument("user", nargs="?", help="leave out to give it back to the operator")
+
     hide = sub.add_parser("hide", help="hide a session from lists, saying why; a prompt, message or start shows it")
     hide.add_argument("name")
     hide.add_argument("reason", nargs="?", default="hidden by the operator")
@@ -967,6 +971,8 @@ async def _client_command(args: argparse.Namespace) -> None:
                         print(f"{key}={value}")
             case "hide":
                 await client.session(args.name).hide(args.reason)
+            case "owner":
+                await client.session(args.name).set_owner(args.user)
             case "unhide":
                 await client.session(args.name).hide(None)
             case "supervise":

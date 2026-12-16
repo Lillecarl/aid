@@ -49,6 +49,7 @@ OPS: Final[dict[str, OpScope]] = {
     "sandbox": OpScope.SESSION,
     "supervisor": OpScope.SESSION,
     "tags": OpScope.SESSION,
+    "owner": OpScope.OPERATOR,
     "hide": OpScope.SESSION,
     "find_sessions": OpScope.GLOBAL,
     "work_open": OpScope.OPERATOR,

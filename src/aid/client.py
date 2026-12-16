@@ -91,6 +91,7 @@ from aid.protocol import (
     SessionSummary,
     SetHidden,
     SetModel,
+    SetOwner,
     SetPermissions,
     SetPlan,
     SetSandbox,
@@ -696,6 +697,10 @@ class Session:
     async def set_supervisor(self, supervisor: str | None) -> None:
         """Change the session supervising this one (`SetSupervisor`); None ends supervision."""
         await self._client.call(SetSupervisor(session=self.name, supervisor=supervisor))
+
+    async def set_owner(self, owner: str | None) -> None:
+        """Give this session and its descendants to `owner`, None the operator (`SetOwner`; operator only)."""
+        await self._client.call(SetOwner(session=self.name, owner=owner))
 
     async def set_tags(self, tags: Mapping[str, str | None]) -> None:
         """Set each tag to its value, or remove it when the value is None (`SetTags`); others stay."""
