@@ -34,6 +34,7 @@ from __future__ import annotations
 import inspect
 import os
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal
@@ -48,6 +49,8 @@ if TYPE_CHECKING:
     from aid.client import Client
 
 PLUGIN_FILE: Final = "plugin.json"
+CALL_OWNER: ContextVar[str | None] = ContextVar("aid_call_owner", default=None)
+"""Inside a hosted `Plugin.call`: the person the call acts for (`Invocation.owner`)."""
 SECRET_FILE: Final = "secret"
 """A plugin's CURVE secret key (Z85), beside its plugin.json, for `aid.connect(plugin=...)` on this host."""
 
@@ -179,7 +182,8 @@ class Plugin(ABC):
 
     async def call(self, caller: str | None, method: str, args: dict[str, JsonValue]) -> JsonValue:
         """Answer `method`, which a session's tool or the operator called (`Client.call_plugin`) while `run` runs.
-        `caller` is the calling session as the daemon names it, or None for the operator: authorize by it. Raise
+        `caller` is the calling session as the daemon names it, or None for the operator: authorize by it, and by
+        `CALL_OWNER` for the person it acts for. Raise
         `aid.AidError` to fail with its code. Only a plugin that overrides this serves calls."""
         raise NotImplementedError
 

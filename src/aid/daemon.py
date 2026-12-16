@@ -1165,7 +1165,7 @@ class Daemon:
                 page = await session.history.page(before=request.before, after=request.after, limit=request.limit)
                 return Done(id=request.id, data=page.model_dump(mode="json"))
             case CallPlugin():
-                return Done(id=request.id, data=await self._call_plugin(request))
+                return Done(id=request.id, data=await self._call_plugin(request, client))
             case ServeCalls():
                 if client.plugin is None:
                     raise AidError("forbidden", "only a plugin serves calls")
@@ -1274,12 +1274,13 @@ class Daemon:
         spec = self._keys.plugins.get(client.plugin) if client.plugin is not None else None
         return spec is not None and grant in spec.grants
 
-    async def _call_plugin(self, request: CallPlugin) -> JsonValue:
+    async def _call_plugin(self, request: CallPlugin, client: _Peer) -> JsonValue:
         if self._private(request.caller) and not self._plugin_private(request.plugin):
             raise AidError("private", f"private session {request.caller!r} calls only plugins granted private")
-        return await self._invoke(
-            request.plugin, Invocation(id="", caller=request.caller, method=request.method, args=request.args)
-        )
+        caller = self._sessions.get(request.caller) if request.caller is not None else None
+        owner = caller.spec.owner if caller is not None else client.principal.user if client.principal else None
+        invocation = Invocation(id="", caller=request.caller, method=request.method, args=request.args, owner=owner)
+        return await self._invoke(request.plugin, invocation)
 
     async def _gate_message(self, request: SendMessage) -> None:
         """Ask every plugin hooking messages before accepting `request`: one refusal refuses it. A plugin that is

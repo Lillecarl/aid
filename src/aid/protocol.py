@@ -1368,6 +1368,9 @@ class Invocation(_Message):
     caller: str | None
     method: str
     args: dict[str, JsonValue]
+    owner: str | None = None
+    """The person the call acts for (aid#90): the caller session's owner, else the person aid web relays for; None
+    for the operator and ownerless sessions. A plugin scoping by tenant authorizes by this."""
     hook: Literal["message"] | None = None
     """Set for a hook (`ServeCalls.hooks`): args are its model, such as `MessageHook`, and there is no caller."""
 

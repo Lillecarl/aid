@@ -16,8 +16,17 @@ from aid import plugin_host
 from aid.client import daemon_call, local_plugin_endpoints, register_plugin
 from aid.daemon import Daemon
 from aid.discovery import Catalog
-from aid.plugins import INPROC_PLUGIN_EVENTS, INPROC_PLUGINS, Grant, PluginSpec
-from aid.protocol import AidError, CallPlugin, CallResult, GetSpec, MessageEntry, ServeCalls, SetAttention
+from aid.plugins import CALL_OWNER, INPROC_PLUGIN_EVENTS, INPROC_PLUGINS, Grant, PluginSpec
+from aid.protocol import (
+    AidError,
+    CallPlugin,
+    CallResult,
+    GetSpec,
+    MessageEntry,
+    Principal,
+    ServeCalls,
+    SetAttention,
+)
 from tests.conftest import py_spec
 
 if TYPE_CHECKING:
@@ -113,6 +122,8 @@ class Answering(aid.Plugin):
         match method:
             case "echo":
                 return {"caller": caller, "args": args}
+            case "owner":
+                return CALL_OWNER.get()
             case "refuse":
                 raise AidError("not_yours", f"{caller} may not")
             case "crash":
@@ -163,6 +174,19 @@ async def test_a_plugin_answers_calls_for_the_caller_the_daemon_names(
                 await control.remove_plugin("answering")
                 with pytest.raises(AidError, match="no_plugin"):
                     await control.call_plugin("answering", "echo")
+
+
+async def test_a_call_names_the_person_it_acts_for(paths: Paths, launcher: ForkserverLauncher, tmp_path: Path) -> None:
+    """`Invocation.owner`: the caller session's owner, else the person aid web relays for, else None (aid#96)."""
+    alice = Principal(user="alice@example.com")
+    with anyio.fail_after(TIMEOUT):
+        async with _serving(paths, launcher) as daemon, aid.connect(paths) as control:
+            await control.create("theirs", py_spec(tmp_path, "agents:echo").model_copy(update={"owner": "bob@x"}))
+            await register_plugin(control, paths, "answering", frozenset())
+            async with _answering(daemon, "answering"):
+                assert await _called(control, "answering", "owner") is None
+                assert await control.acting_for(alice).call_plugin("answering", "owner") == alice.user
+                assert await control.call(CallPlugin(plugin="answering", method="owner", caller="theirs")) == "bob@x"
 
 
 async def test_only_the_called_plugin_answers_a_call(paths: Paths, launcher: ForkserverLauncher) -> None:

@@ -25,7 +25,7 @@ from aid import zap
 from aid.catalog import listing
 from aid.client import spawn_plugin_client
 from aid.discovery import Catalog, discover
-from aid.plugins import Grant, PluginSpec, hooks, plugins_path, serves_calls
+from aid.plugins import CALL_OWNER, Grant, PluginSpec, hooks, plugins_path, serves_calls
 from aid.protocol import MessageHook
 
 if TYPE_CHECKING:
@@ -118,7 +118,11 @@ async def run(plugin: Plugin, client: Client) -> None:
                 await plugin.on_message(message.to, message.sender, message.text)
                 return None
             case None:
-                return await plugin.call(invocation.caller, invocation.method, invocation.args)
+                token = CALL_OWNER.set(invocation.owner)
+                try:
+                    return await plugin.call(invocation.caller, invocation.method, invocation.args)
+                finally:
+                    CALL_OWNER.reset(token)
 
     async with anyio.create_task_group() as tg:
         tg.start_soon(client.serve_calls, answer, hooked)
