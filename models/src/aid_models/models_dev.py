@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from pathlib import Path
 from typing import Final
 
@@ -193,11 +194,17 @@ def stale(path: Path, max_age: float = MAX_AGE) -> bool:
 
 
 async def write_aside(target: Path, body: bytes) -> None:
-    """Replace `target` whole: workers refresh it independently, so write aside, then rename over."""
+    """Replace `target` whole: workers, and tasks within one, refresh it independently, so write aside under a name
+    of this write's own, then rename over."""
     await anyio.Path(target.parent).mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(f".{os.getpid()}.tmp")
-    await anyio.Path(temporary).write_bytes(body)
-    await anyio.Path(temporary).replace(target)
+    temporary = anyio.Path(target.with_suffix(f".{uuid.uuid4().hex}.tmp"))
+    try:
+        await temporary.write_bytes(body)
+        await temporary.replace(target)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await temporary.unlink(missing_ok=True)
+        raise
 
 
 async def _fetch(url: str, target: Path) -> None:

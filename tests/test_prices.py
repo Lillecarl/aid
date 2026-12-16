@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
+import anyio
 import httpx2
 import pytest
 
@@ -13,10 +15,6 @@ from aid_agent.loop import add_cost
 from aid_agent.model import AnthropicModel, OpenAIChatModel, RequestUsage
 from aid_models import models_dev
 from aid_models.prices import ENV_PRICES, Price, lookup, price_for
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
 
 HAIKU = {"input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write": 0.125}
 CATALOG: dict[str, Any] = {
@@ -115,3 +113,14 @@ async def test_a_daily_fetch_that_fails_keeps_the_stale_copy(tmp_path: Path, mon
     os.utime(cached, (old, old))
     assert await price_for("deepseek/deepseek-flash") is not None
     assert not served
+
+
+async def test_concurrent_refreshes_leave_a_whole_file(tmp_path: Path) -> None:
+    """#100: tasks of one process shared a temporary file."""
+    target = tmp_path / "models.dev.json"
+    bodies = [json.dumps({"writer": n, "pad": "x" * 2_000_000}).encode() for n in range(8)]
+    async with anyio.create_task_group() as tg:
+        for body in bodies:
+            tg.start_soon(models_dev.write_aside, target, body)
+    assert await anyio.Path(target).read_bytes() in bodies
+    assert [Path(p) async for p in anyio.Path(tmp_path).iterdir()] == [target]
