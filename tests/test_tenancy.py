@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import typing
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
@@ -14,6 +15,7 @@ from aid.protocol import (
     Access,
     AidError,
     CallPlugin,
+    CreateSession,
     GetHistory,
     GetStatus,
     Principal,
@@ -21,6 +23,7 @@ from aid.protocol import (
     SendMessage,
     SessionInfo,
     SessionInfosAdapter,
+    SetSupervisor,
 )
 from aid.spec import AgentKind, McpHttp, McpStdio, NativeSpec, Sandbox
 from aid.web.zws import Visible
@@ -29,7 +32,6 @@ from tests.test_agent_control import RecordingLauncher, agent_client
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
-    from pathlib import Path
 
     from aid.launcher import ForkserverLauncher
     from aid.paths import Paths
@@ -101,6 +103,12 @@ def test_a_refusal_hides_what_the_person_cannot_read() -> None:
     assert tenancy.refusal(alice, person_fork, owners) is None
     other = CallPlugin(plugin="campaign", method="start", args={})
     assert tenancy.refusal(alice, other, owners) == ("forbidden", "plugin call campaign.start is the operator's")
+    watcher = Access(user="w@example.com", unrestricted=False, own=EVERY, others=[Grant.READ])
+    child = CreateSession(name="c", spec=py_spec(Path("/"), "agents:echo").model_copy(update={"parent": "a"}))
+    assert tenancy.refusal(watcher, child, owners) == ("forbidden", "no role of 'w@example.com' grants manage on 'a'")
+    watched = SetSupervisor(session="w", supervisor="a")
+    refused_link = tenancy.refusal(watcher, watched, {**owners, "w": "w@example.com"})
+    assert refused_link == ("forbidden", "no role of 'w@example.com' grants message on 'a'")
     reader = Access(user="r@example.com", unrestricted=False, own=[Grant.READ])
     refused = tenancy.refusal(reader, GetStatus(session="x"), {"x": "r@example.com"})
     assert refused is None
@@ -157,8 +165,8 @@ def test_paths_compare_after_normalising() -> None:
     assert tenancy.permits(POLICY, CAROL, _confined(cwd="/srv/aid/carol@example.com"), held=0, whole=True) is None
 
 
-def _info(name: str, owner: str | None) -> SessionInfo:
-    return SessionInfo(name=name, kind=AgentKind.NATIVE, running=False, owner=owner)
+def _info(name: str, owner: str | None, *, private: bool = False) -> SessionInfo:
+    return SessionInfo(name=name, kind=AgentKind.NATIVE, running=False, owner=owner, private=private)
 
 
 def test_the_events_relay_passes_on_only_what_the_person_reads() -> None:
@@ -168,7 +176,9 @@ def test_the_events_relay_passes_on_only_what_the_person_reads() -> None:
     assert visible.forward([b"session/b/status/", b"{}"]) is None
     assert visible.forward([b"sessions/", SessionInfosAdapter.dump_json([_info("a", ALICE.user)])]) is None
     visible.prefixes[b"sessions/"] += 1
-    listed = SessionInfosAdapter.dump_json([_info("a", ALICE.user), _info("b", BOB.user), _info("n", ALICE.user)])
+    listed = SessionInfosAdapter.dump_json(
+        [_info("a", ALICE.user), _info("b", BOB.user), _info("n", ALICE.user), _info("p", ALICE.user, private=True)]
+    )
     forwarded = visible.forward([b"sessions/", listed])
     assert forwarded is not None
     assert [i.name for i in SessionInfosAdapter.validate_json(forwarded[1])] == ["a", "n"]

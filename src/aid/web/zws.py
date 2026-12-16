@@ -317,7 +317,9 @@ class Visible:
             return None
         topic, payload = parts
         if topic.startswith(SESSIONS):
-            infos = [i for i in SessionInfosAdapter.validate_json(payload) if tenancy.sees(self.held, i.owner)]
+            # The operator's list: private sessions are the operator's alone, whatever the roles say.
+            listed = SessionInfosAdapter.validate_json(payload)
+            infos = [i for i in listed if not i.private and tenancy.sees(self.held, i.owner)]
             self.names = {info.name for info in infos}
             return [topic, SessionInfosAdapter.dump_json(infos)] if self.subscribed(topic) else None
         name = topic_session(topic)

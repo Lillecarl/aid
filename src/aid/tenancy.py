@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Annotated, Final
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from aid.plugins import NEEDS, Grant
-from aid.protocol import Access, CallPlugin, Principal, SendMessage
+from aid.protocol import Access, CallPlugin, CreateSession, Principal, SendMessage, SetSupervisor
 from aid.spec import AgentKind, ClaudeSdkSpec, McpStdio, NativeSpec
 
 if TYPE_CHECKING:
@@ -263,6 +263,19 @@ def target(request: Request) -> str | None:
             return session if isinstance(session, str) else None
 
 
+def _links(request: Request) -> list[tuple[str, Grant]]:
+    """The sessions `request` links to beside its target, and the grant each link needs over its owner: a parent
+    takes the child as its owner's (`manage`), a supervisor gets messages from it (`message`)."""
+    match request:
+        case CreateSession():
+            links = [(request.spec.parent, Grant.MANAGE), (request.spec.supervisor, Grant.MESSAGE)]
+        case SetSupervisor():
+            links = [(request.supervisor, Grant.MESSAGE)]
+        case _:
+            links = []
+    return [(name, need) for name, need in links if name is not None]
+
+
 def refusal(held: Access, request: Request, owner_of: dict[str, str | None]) -> tuple[str, str] | None:
     """Why a principal may not send `request`, as (code, message), or None. `owner_of` maps each existing session
     to its owner. A session they cannot read is `not_found`: a refusal would confirm the name."""
@@ -274,6 +287,10 @@ def refusal(held: Access, request: Request, owner_of: dict[str, str | None]) -> 
     if isinstance(request, CallPlugin) and (request.plugin, request.method) not in PERSON_CALLS:
         return "forbidden", f"plugin call {request.plugin}.{request.method} is the operator's"
     need = PERSON_NEEDS.get(request.op)
+    for name, link_need in _links(request):
+        # A link reaches into the linked session: a child counts against its owner, a supervisor hears this one.
+        if name in owner_of and sees(held, owner_of[name]) and link_need not in granted(held, owner_of[name]):
+            return "forbidden", f"no role of {held.user!r} grants {link_need.value} on {name!r}"
     if scope is OpScope.GLOBAL:
         if need is not None and need not in held.own:
             return "forbidden", f"no role of {held.user!r} grants {need.value}"

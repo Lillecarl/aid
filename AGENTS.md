@@ -684,7 +684,8 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   cwd/writable in roots, `CONFINED_FIELDS` allowlist on a person's create), `max_sessions`; rechecked by `_keep_limits`
   on SetSandbox/SetModel/cd/approved cd from restricted senders. A principal clears no private session. aid web:
   events relay `Visible` filters output (list + session topics), HTTP via `acting_for`, `/api/dirs` inside roots.
-  Unconfined roles are as trusted as the operator (#93). Open decisions: #93–#97.
+  Not a wall: a confined session's bwrap shell reads every session dir, connects control.sock (= operator) and
+  inherits the worker env with model keys (measured 2026-12-16; #93). Open decisions: #93–#97.
 - Tool ceiling (Lillecarl/aid#50): `NativeSpec.tools`, regexes fullmatched against tool names
   (`offers`); the backend never offers a tool none matches, aid's and plugins' included, so a call to one is an
   unknown tool. Above modes, not one of them: `deny` still offers. Set at creation (`aid new-py --tool`, the create

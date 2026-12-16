@@ -5,11 +5,14 @@ sessions. Roles limit what each person may do and what their sessions may run.
 
 ## The boundary, stated first
 
-Workers, tools and state all run as the daemon's Unix user, and `control.sock` checks nothing (aid#4). So a
-role that may run an unconfined session can read every other tenant's state. The POC filters what a person
-sees and does through aid web and through their agents. It is a wall only for roles that are `confined`
-(below). Every other role is as trusted as the operator. OS isolation (a Unix user or a pod per tenant) is an
-open decision.
+Workers, tools and state all run as the daemon's Unix user, and `control.sock` checks nothing (aid#4). The POC
+filters what a person sees and does through aid web. It does not isolate their agents.
+
+Measured 2026-12-16: a `confined` session's sandboxed shell (`sandbox.bwrap_argv`: root bound read-only) lists
+every session dir, connects to `control.sock`, which makes it the operator, and inherits the worker's environment,
+model keys included. So `confined` limits what a person can configure, not what their agent can read. Until the
+sandbox hides the state dir, the runtime dir and the environment (aid#93), treat every role as trusted with the
+host.
 
 ## Principal
 
@@ -97,7 +100,7 @@ model only: it copies a spec that already passed, and forks need `seed_history`.
 
 ## Deficiencies that need a decision
 
-- aid#93 OS isolation for unconfined roles: confined only, a Unix user per tenant, or a pod per session.
+- aid#93 Isolating tenants' agents: a hardened sandbox, a Unix user per tenant, or a pod per session.
 - aid#94 Model keys and spend: every tenant spends the daemon's keys; budgets and what happens at one.
 - aid#95 Session names are global: `exists` tells one tenant another holds a name.
 - aid#96 Plugins act for nobody: chat bridges and `read` plugins see every tenant.
