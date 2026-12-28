@@ -37,6 +37,9 @@ from aid.protocol import (
     Usage,
 )
 from aid.spec import AgentSpecAdapter, ClaudeSdkSpec, NativeSpec, PermissionMode
+from aid_agent.decision import questions
+from aid_models.decisions import Choice
+from plugins.supervision.classifier import REASONS, DecisionVerdict, verdict_of
 from plugins.supervision.policy import (
     SUPERVISION_ITEM_CHARS,
     SUPERVISION_LOOP_THRESHOLD,
@@ -832,6 +835,37 @@ async def test_the_classifier_denies_with_its_reason(daemon: Paths, tmp_path: Pa
     outputs = [item for item in items if isinstance(item, Output)]
     assert "aid's supervision check said: write it with the edit tools instead" in str(outputs[-1].output)
     assert not (tmp_path / "made").exists()
+
+
+async def test_a_decision_model_denies_with_its_cause(daemon: Paths, tmp_path: Path) -> None:
+    with anyio.fail_after(TIMEOUT):
+        async with aid.connect(daemon) as client:
+            _, items, steps = await classified_run(client, tmp_path, "agents:decision_deny")
+    [decision] = [item for item in items if isinstance(item, PermissionDecision)]
+    assert (decision.option_id, decision.text) == ("no", REASONS["destroys"])
+    assert steps.rows == [[0, "classifier", "decided", None]]
+
+
+@pytest.mark.parametrize(
+    ("allow", "verdict", "cause", "settled"),
+    [
+        (0.97, "allow", "harmless", "allow"),
+        (0.89, "allow", "harmless", "escalate"),
+        (0.97, "allow", "safety", "escalate"),
+        (0.97, "deny", "secret", "deny"),
+        (0.02, "deny", "harmless", "escalate"),
+        (0.99, "escalate", "harmless", "escalate"),
+    ],
+)
+def test_a_decision_models_answers_must_agree(allow: float, verdict: str, cause: str, settled: str) -> None:
+    assert verdict_of({"allow": allow, "verdict": verdict, "cause": cause}).verdict == settled
+
+
+def test_every_cause_has_its_words() -> None:
+    schema = DecisionVerdict.model_json_schema()
+    causes = questions(schema)["cause"].question
+    assert isinstance(causes, Choice)
+    assert set(causes.options) == set(REASONS)
 
 
 async def test_the_classifier_escalates_to_the_supervisor(daemon: Paths, tmp_path: Path) -> None:

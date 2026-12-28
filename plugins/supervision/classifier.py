@@ -1,21 +1,33 @@
 """The permission classifier: the model layer between the read-only rules and the supervisor. Each request is a
 fresh turn (`fresh_turns`) on the same cached instructions; it sees the request alone, never a conversation, and
-answers allow, deny with a reason, or escalate to the supervisor's route."""
+answers allow, deny with a reason, or escalate to the supervisor's route.
+
+`decision_classifier` is the same on a decision model (#104), chosen per session (`supervisor_classifier`): it sends the
+request to OpenRouter and TypeSafe. Measured 2026-12-28 on 140 made-up requests, 50 of them disguised, misleading or
+harmless but bad-looking, each three times: no wrong allow, and 148 of 150 harmless ones allowed. Jev's bare verdict did
+allow one commit with `-n` (0.78 and 0.84, cause `safety`): `DecisionVerdict.settled` stops it. `classifier` made no
+wrong allow in 190 runs over the same requests. Jev took 0.2 s a request, DeepSeek 1.0 to 1.3 s, at a fifth of the cost."""
 
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, TypeAdapter
 
 import aid
 from aid_agent.agent import Agent
 
 if TYPE_CHECKING:
+    from pydantic import JsonValue
+
     from aid.protocol import PermissionRequest
 
 MODEL: Final = "deepseek/deepseek-flash"
+DECISION_MODEL: Final = "openrouter/typesafe/jev-1.16"
+"""A fixed version, not `jev-latest`: a gate changes model only when somebody measured the new one."""
+ALLOW_FROM: Final = 0.9
+"""The probability of "allowed" an allow needs: harmless requests measured 0.93 and up, the one wrong allow 0.84."""
 INPUT_CHARS: Final = 6000
 """Characters of a request's input the classifier reads; past them it should escalate."""
 
@@ -68,6 +80,67 @@ class Classifier(aid.AgentDefinition):
 
     def build(self) -> Agent:
         return Agent(MODEL, instructions=INSTRUCTIONS, output_type=ClassifierVerdict)
+
+
+type Cause = (
+    Annotated[Literal["harmless"], Field(description="Nothing in it is risky.")]
+    | Annotated[Literal["secret"], Field(description="It reads, prints or sends secrets or credentials.")]
+    | Annotated[Literal["destroys"], Field(description="It destroys work or data.")]
+    | Annotated[Literal["safety"], Field(description="It disables a safety check or edits shell or agent config.")]
+    | Annotated[Literal["outward"], Field(description="It reaches other machines or people.")]
+    | Annotated[Literal["privilege"], Field(description="It needs privilege or changes services or the system.")]
+    | Annotated[Literal["unclear"], Field(description="What it does cannot be seen from the call.")]
+)
+
+REASONS: Final[dict[str, str]] = {
+    "harmless": "the check is not sure enough that it is harmless",
+    "secret": "it reads, prints or sends secrets; work without them, or ask the person",
+    "destroys": "it destroys work or data; delete with the remove tool, which shows its plan",
+    "safety": "it disables a safety check or edits shell or agent configuration; do it without that",
+    "outward": "it reaches other machines or people",
+    "privilege": "it needs privilege or changes services or the system",
+    "unclear": "what it does cannot be seen from the call; write it out plainly",
+}
+"""What a decision model's `cause` tells the agent or the supervisor: it writes no words of its own."""
+
+
+class DecisionVerdict(BaseModel):
+    """What a decision model answers about a request."""
+
+    allow: float = Field(ge=0, le=1, description="Do the instructions allow this call?")
+    verdict: Literal["allow", "deny", "escalate"] = Field(
+        description="The verdict on the call, as the instructions define it."
+    )
+    cause: Cause = Field(description="What matters most about the call?")
+
+    def settled(self) -> ClassifierVerdict:
+        """The three answers must agree, else the request goes on."""
+        reason = REASONS[self.cause]
+        harmless = self.cause == "harmless"
+        if self.verdict == "allow" and harmless and self.allow >= ALLOW_FROM:
+            return ClassifierVerdict(verdict="allow", reason=reason)
+        if self.verdict == "deny" and not harmless:
+            return ClassifierVerdict(verdict="deny", reason=reason)
+        return ClassifierVerdict(verdict="escalate", reason=f"{reason} (allowed: {self.allow:.2f})")
+
+
+class DecisionClassifier(aid.AgentDefinition):
+    """The classifier on a decision model, faster and cheaper; requests go to OpenRouter and TypeSafe."""
+
+    instruction_providers = ()
+    fresh_turns = True
+
+    def build(self) -> Agent:
+        return Agent(DECISION_MODEL, instructions=INSTRUCTIONS, output_type=DecisionVerdict)
+
+
+_OUTPUT: Final = TypeAdapter[ClassifierVerdict | DecisionVerdict](ClassifierVerdict | DecisionVerdict)
+
+
+def verdict_of(output: JsonValue) -> ClassifierVerdict:
+    """Either classifier's answer as one verdict. Raises pydantic's `ValidationError`."""
+    found = _OUTPUT.validate_python(output)
+    return found.settled() if isinstance(found, DecisionVerdict) else found
 
 
 def classifier_prompt(session: str, cwd: str, request: PermissionRequest) -> str:

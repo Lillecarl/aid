@@ -24,7 +24,7 @@ from aid_agent.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from plugins.supervision.classifier import ClassifierVerdict
+from plugins.supervision.classifier import ClassifierVerdict, DecisionVerdict
 from tests.models import (
     AgentInfo,
     DeltaThinkingCalls,
@@ -712,3 +712,7 @@ def _classifier(verdict: str, reason: str) -> Agent:
 classifier_allow = _classifier("allow", "touching a file in the project")
 classifier_deny = _classifier("deny", "write it with the edit tools instead")
 classifier_escalate = _classifier("escalate", "needs the task to judge")
+decision_deny = Agent(
+    TestModel(call_tools=[], custom_output_args={"allow": 0.02, "verdict": "deny", "cause": "destroys"}),
+    output_type=DecisionVerdict,
+)

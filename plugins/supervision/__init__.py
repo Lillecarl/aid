@@ -60,7 +60,8 @@ from aid.sql import Excerpt, ask
 
 from .agent import Supervisor as Supervisor
 from .classifier import Classifier as Classifier
-from .classifier import ClassifierVerdict, classifier_prompt
+from .classifier import ClassifierVerdict, classifier_prompt, verdict_of
+from .classifier import DecisionClassifier as DecisionClassifier
 from .loops import ToolLoopDetector
 from .policy import (
     SEARCH_PAGE,
@@ -591,7 +592,7 @@ class Supervision(aid.Plugin):
                     with contextlib.suppress(AidError):
                         await session.cancel()
                 raise
-        return ClassifierVerdict.model_validate(result.output)
+        return verdict_of(result.output)
 
     async def _classifier_session(self, supervisor: str, classifier: str) -> str:
         """The supervisor's classifier session, running `classifier`; made, or remade for another classifier."""
