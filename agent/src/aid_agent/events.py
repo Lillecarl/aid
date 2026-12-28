@@ -130,7 +130,8 @@ class Usage(Event):
     cumulative. It restarts with the agent's session."""
     cost: Cost | None = None
     """This turn's own cost: native prices the tokens itself (models.dev: `aid_models.prices`); claude-sdk takes
-    what Claude Code's `costUSD` totals grew by. Turns add up; None is unknown, not free."""
+    what Claude Code's `costUSD` totals grew by. What a native tool spends on another model (aid's `decide`) is in it,
+    and in no token count. Turns add up; None is unknown, not free."""
 
 
 class Output(Event):

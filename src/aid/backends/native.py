@@ -23,6 +23,7 @@ from aid.backends.permissions import PermissionWaits
 from aid.catalog import session_catalog
 from aid.client import connect
 from aid.coding import CODING, OUTPUTS_DIR, Coding, asking_names, coding_tools
+from aid.decide import decision_tools
 from aid.instructions import compose, environment
 from aid.mcp_client import McpConnections
 from aid.messaging import ARRIVED, arrived
@@ -33,14 +34,14 @@ from aid.protocol import (
     SessionTool,
     Started,
 )
-from aid.providers import catalog_model, resolve
+from aid.providers import catalog_model, decider, resolve
 from aid.removals import PLANS_FILE
 from aid.slots import Slotted, limited_hosts
 from aid.spec import tool_group as spec_tool_group
 from aid.supervision import supervisor_tools
 from aid_agent.agent import Agent, Tool, Toolset
 from aid_agent.attachments import AttachmentStore, Kind, checked, kind_of
-from aid_agent.loop import Turn, context_tokens, run, signed_thinking, takes
+from aid_agent.loop import Turn, context_tokens, plus, run, signed_thinking, takes
 from aid_agent.messages import (
     AttachmentPart,
     ModelMessage,
@@ -68,6 +69,7 @@ if TYPE_CHECKING:
     from aid.mcp_client import ChannelSink
     from aid.protocol import AnswerPermission, MessageEntry
     from aid.spec import NativeSpec, PermissionMode
+    from aid_models.decisions import Decider
 
 log = structlog.get_logger(__name__)
 
@@ -251,6 +253,7 @@ class NativeBackend:
         self._turn: Turn | None = None
         coding.compact = self.compact
         coding.snapshot = self.snapshot
+        coding.spend = self._spend
 
     def started(self) -> Started:
         return self._started
@@ -287,6 +290,11 @@ class NativeBackend:
         """Closes the SDK clients of a model built from the agent's name; a model object is its owner's."""
         if self._owned is not None:
             await self._owned.aclose()
+
+    def _spend(self, dollars: float) -> None:
+        if self._turn is not None:
+            usage = self._turn.usage
+            self._turn.usage = usage.model_copy(update={"cost": plus(usage.cost, dollars)})
 
     async def _take_messages(self) -> list[MessageEntry]:
         """What waits for the session now. A failure costs the turn its messages, never the turn: they stay in the
@@ -571,7 +579,9 @@ async def _open_native(
     elif spec.target is not None:
         agent = await anyio.to_thread.run_sync(load_target, spec.target)
     elif spec.instructions is not None and spec.model is not None:
-        agent = Agent(spec.model, instructions=spec.instructions, toolsets=[coding_tools, supervisor_tools])
+        agent = Agent(
+            spec.model, instructions=spec.instructions, toolsets=[coding_tools, decision_tools, supervisor_tools]
+        )
     else:
         raise ValueError("the spec names no agent")
     agent = session_agent(agent, spec)
@@ -623,6 +633,13 @@ async def _open_native(
     started = Started(pid=os.getpid(), resumed=resumed, agent=spec.runs, model=model_name(agent))
     if spec.sandbox is not None:
         await sandbox.check(spec.sandbox, spec.cwd)
+
+    async def open_decider(name: str) -> Decider:
+        found = await decider(name, catalog.model_providers)
+        if spec.private is not None:
+            check_host(found, {}, spec.private.hosts)
+        return found
+
     coding = Coding(
         cwd=Path(spec.cwd),
         store=Path(state_dir) / RUNS_DIR,
@@ -635,6 +652,7 @@ async def _open_native(
         overrides=dict(spec.tool_permissions),
         waits=PermissionWaits(),
         sandbox=spec.sandbox,
+        decider=open_decider,
     )
     transport = (
         await resolve(agent.model, catalog.model_providers, state_dir.name, agent.model_settings)

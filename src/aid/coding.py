@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from aid.backends.base import Emit, Notifier
     from aid.backends.permissions import PermissionWaits
     from aid.spec import Hook, Sandbox
+    from aid_models.decisions import Decider
     from pyrun import Command
     from pyrun.files import FileAccess
 
@@ -345,6 +346,11 @@ class Coding:
     snapshot: Callable[[str], Awaitable[Path]] | None = None
     """Write the conversation as it stands inside the running tool call, with the text as that call's return;
     returns the file. The worker sets it per session; forks start from it."""
+    decider: Callable[[str], Awaitable[Decider]] | None = None
+    """The decision model of that name, for `decide` to ask and close; the worker sets it, and refuses one a private
+    session may not send to."""
+    spend: Callable[[float], None] | None = None
+    """Add dollars a tool spent to the running turn's cost; the backend sets it."""
     plans_file: Path | None = None
     """The session's removal plans database (`aid.removals`); None keeps plans in memory, for tests."""
     _plans: PlanStore | None = None
@@ -975,7 +981,7 @@ def _search(
     deadline = time.monotonic() + SEARCH_SECONDS
     staged = session.staged()
     hits: list[str] = []
-    for file in _searched_files(session, start):
+    for file in searched_files(session, start):
         if time.monotonic() > deadline:
             return hits, f"stopped after {SEARCH_SECONDS:g} seconds"
         shown = str(file.relative_to(root)) if file.is_relative_to(root) else str(file)
@@ -991,7 +997,7 @@ def _search(
     return hits, None
 
 
-def _searched_files(session: EditSession, start: Path) -> Iterator[Path]:
+def searched_files(session: EditSession, start: Path) -> Iterator[Path]:
     if not start.is_dir():
         yield start
         return
@@ -1519,7 +1525,7 @@ def _sees_disk[**P](tool: Callable[P, Awaitable[str]]) -> Callable[P, Awaitable[
     return wrapper
 
 
-def _retrying[**P, R](tool: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+def retrying[**P, R](tool: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """A tool's failure goes back to the model as a retry with the reason: an exception would end the run.
     Oversize text results spill to a file, so no turn carries more than a head plus a path."""
 
@@ -1542,31 +1548,31 @@ def _retrying[**P, R](tool: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[
 # Staging tools carry no write kind: nothing reaches disk until apply_edits, which reports its diffs.
 coding_tools: Toolset = Toolset(
     [
-        Tool(_retrying(ls), kind="read"),
-        Tool(_retrying(read), kind="read"),
-        _retrying(edit),
-        _retrying(write),
-        _retrying(delete),
-        Tool(_retrying(remove), kind="delete", asks=True),
-        _retrying(rename),
-        _retrying(rename_symbol),
-        _retrying(apply_patch),
-        Tool(_retrying(outline), kind="read"),
-        Tool(_retrying(search), kind="read"),
-        _retrying(show_edits),
-        _retrying(discard_edits),
-        _retrying(compact),
-        Tool(_retrying(apply_edits), kind="edit", asks=True),
-        Tool(_retrying(ask_user), asks=True),
-        Tool(_retrying(_sees_disk(python)), kind="execute", asks=True, permissions=(PYTHON_READ, PYTHON_WRITE)),
-        Tool(_retrying(_sees_disk(shell)), kind="execute", asks=True),
-        _retrying(shell_restart),
-        Tool(_retrying(_sees_disk(background)), kind="execute", asks=True),
-        _retrying(task_output),
-        _retrying(task_stop),
-        _retrying(tasks),
-        Tool(_retrying(monitor), asks=True),
-        _retrying(monitor_stop),
-        _retrying(monitors),
+        Tool(retrying(ls), kind="read"),
+        Tool(retrying(read), kind="read"),
+        retrying(edit),
+        retrying(write),
+        retrying(delete),
+        Tool(retrying(remove), kind="delete", asks=True),
+        retrying(rename),
+        retrying(rename_symbol),
+        retrying(apply_patch),
+        Tool(retrying(outline), kind="read"),
+        Tool(retrying(search), kind="read"),
+        retrying(show_edits),
+        retrying(discard_edits),
+        retrying(compact),
+        Tool(retrying(apply_edits), kind="edit", asks=True),
+        Tool(retrying(ask_user), asks=True),
+        Tool(retrying(_sees_disk(python)), kind="execute", asks=True, permissions=(PYTHON_READ, PYTHON_WRITE)),
+        Tool(retrying(_sees_disk(shell)), kind="execute", asks=True),
+        retrying(shell_restart),
+        Tool(retrying(_sees_disk(background)), kind="execute", asks=True),
+        retrying(task_output),
+        retrying(task_stop),
+        retrying(tasks),
+        Tool(retrying(monitor), asks=True),
+        retrying(monitor_stop),
+        retrying(monitors),
     ],
 )

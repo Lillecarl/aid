@@ -287,10 +287,10 @@ def add_cost(total: Cost | None, price: Price, usage: RequestUsage, model: Model
     amount = price.cost(
         max(0, usage.input_tokens - cached), usage.cache_read_tokens, usage.cache_write_tokens, usage.output_tokens
     )
-    return _plus(total, amount)
+    return plus(total, amount)
 
 
-def _plus(total: Cost | None, amount: float) -> Cost:
+def plus(total: Cost | None, amount: float) -> Cost:
     return Cost(amount=(total.amount if total is not None else 0.0) + amount, currency=CURRENCY)
 
 
@@ -319,7 +319,7 @@ def _counted(usage: Usage, request: RequestUsage, price: Price | None, model: Mo
         }
     )
     if request.cost is not None:
-        usage = usage.model_copy(update={"cost": _plus(usage.cost, request.cost)})
+        usage = usage.model_copy(update={"cost": plus(usage.cost, request.cost)})
     elif price is not None:
         usage = usage.model_copy(update={"cost": add_cost(usage.cost, price, request, model)})
     return usage

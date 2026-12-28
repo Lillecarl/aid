@@ -566,6 +566,11 @@ on reusable decisions and current boundaries; put long investigations and dated 
   unsent, so a session needs `tools=[]` (an instructions spec `fresh_turns` too: `compact`); `Unanswered` → `undecided`, no
   retry. Probabilities stream as a thought. Cost: the provider's (`RequestUsage.cost`), as models.dev lists none. The
   OpenRouter plugin tells them apart by its day-cached list (`ModelEntry.decides`).
+- `src/aid/decide.py` — `aid.decision_tools` (#103), opt-in, native only: `decide(questions, paths, glob, texts)` asks
+  `AID_DECISION_MODEL` (default Jev; the operator's, never an argument: role model limits do not reach a tool) the same
+  yes-or-no or choice questions per item, `AT_ONCE` at a time. `asks`: one permission per call, naming items and model
+  (contents go to a second provider). `Coding.decider` (`open_native`; a private session's host checked), `Coding.spend`
+  → the turn's `Usage.cost` as each answer lands, so budgets count it. An item that fails is an `error` in its row.
 - `src/aid/removals.py` — `remove`'s plans: paths, globs (`glob.translate`, hidden included), regexes (searched),
   excludes and filters (kind, age, git tracked/ignored from two `git ls-files`) → every entry that goes, before
   anyone is asked. A matched directory goes whole (rmtree at execution, whatever it then holds); one holding a kept
@@ -716,7 +721,7 @@ UI: `cd web && npm run check && npm run dev` (proxies the API to `aid web` on `A
   form's Tools, one regex per line); forks inherit it; agents never set it. Native only: other engines lack the
   field until each enforces it (Claude: `--tools` needs its built-in names; ACP: refuse).
   Spec as the agent: `NativeSpec.instructions`, a third source beside `agent`/`target`, requires `model` and
-  `tools`; `open_native` builds `Agent(model, instructions, [coding_tools, supervisor_tools])` plus aid's toolset, so the ceiling
+  `tools`; `open_native` builds `Agent(model, instructions, [coding_tools, decision_tools, supervisor_tools])` plus aid's toolset, so the ceiling
   picks from every named tool and `tools=[]` offers none but `SELF_TOOLS` (`compact`, User's rule: it may always
   compact itself before the gauge forces it; not with `fresh_turns`, which keeps no history). `spec.runs` names it "instructions" (`Started.agent`,
   `SessionStatus.runs`). `aid new-py NAME --instructions[-file] … --model … --tool …`; the form's agent choice
