@@ -50,6 +50,8 @@ class ModelEntry(_Message):
     """Tokens the model writes at most in one response."""
     reasoning: bool | None = None
     tools: bool | None = None
+    decides: bool | None = None
+    """A decision model (`aid_models.decisions`): it answers typed questions, writes no text and calls no tool."""
     cost: ModelCost | None = None
     unsupported: str | None = None
     """Why aid cannot run it (a protocol it has no transport for); None runs."""

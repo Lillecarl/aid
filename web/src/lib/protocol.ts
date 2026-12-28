@@ -1120,6 +1120,7 @@ export interface ModelCost {
 export interface ModelEntry {
   context: number | null;
   cost: ModelCost | null;
+  decides: boolean | null;
   id: string;
   name: string | null;
   output: number | null;

@@ -142,8 +142,10 @@ class Decided:
 class Decider(Protocol):
     model_name: str
 
-    async def decide(self, state: JsonValue, questions: Mapping[str, Question]) -> Decided:
-        """`state`: the content judged, a text or a JSON object or array."""
+    async def decide(
+        self, state: JsonValue, questions: Mapping[str, Question], settings: Mapping[str, JsonValue] | None = None
+    ) -> Decided:
+        """`state`: the content judged, a text or a JSON object or array. `settings` go over the decider's own."""
         ...
 
     def host(self, settings: Mapping[str, JsonValue]) -> str: ...
@@ -218,10 +220,12 @@ class DecisionsClient:
     def host(self, settings: Mapping[str, JsonValue]) -> str:
         return httpx2.URL(chat_api.url(self._key({**self.settings, **settings}).base_url, "decisions")).host
 
-    async def decide(self, state: JsonValue, questions: Mapping[str, Question]) -> Decided:
+    async def decide(
+        self, state: JsonValue, questions: Mapping[str, Question], settings: Mapping[str, JsonValue] | None = None
+    ) -> Decided:
         if not questions:
             return Decided({})
-        key = self._key(self.settings)
+        key = self._key({**self.settings, **(settings or {})})
         if self._http is None:
             self._http = wire.client(timeout=TIMEOUT)
         asked: dict[str, JsonValue] = {

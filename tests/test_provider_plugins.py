@@ -128,10 +128,12 @@ async def test_openrouter_lists_prices_per_million(monkeypatch: pytest.MonkeyPat
                     "supported_parameters": ["tools", "max_tokens"],
                 },
                 {"id": "openrouter/auto", "pricing": {"prompt": "-1", "completion": "-1"}},
+                {"id": "typesafe/jev-9", "architecture": {"output_modalities": ["decisions"]}},
             ]
         },
     )
-    model, router = await openrouter.OpenRouter().fetch_models()
+    model, router, jev = await openrouter.OpenRouter().fetch_models()
+    assert (model.decides, jev.decides) == (None, True)
     assert (model.name, model.context, model.output, model.tools, model.reasoning) == ("Model", 1000, 100, True, False)
     assert model.cost is not None
     assert (model.cost.input, model.cost.output, model.cost.cache_read) == pytest.approx((2.0, 10.0, 0.2))

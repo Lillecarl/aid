@@ -281,11 +281,16 @@ def to_event(
 
 
 def add_cost(total: Cost | None, price: Price, usage: RequestUsage, model: Model) -> Cost:
+    """`total` and a request at `price`."""
     # Asked of the object, never its class: a wrapper (aid's slots) hides the class.
     cached = usage.cache_read_tokens if getattr(model, "cache_reads_in_prompt", False) else 0
     amount = price.cost(
         max(0, usage.input_tokens - cached), usage.cache_read_tokens, usage.cache_write_tokens, usage.output_tokens
     )
+    return _plus(total, amount)
+
+
+def _plus(total: Cost | None, amount: float) -> Cost:
     return Cost(amount=(total.amount if total is not None else 0.0) + amount, currency=CURRENCY)
 
 
@@ -313,7 +318,9 @@ def _counted(usage: Usage, request: RequestUsage, price: Price | None, model: Mo
             else (usage.thought_tokens or 0) + request.reasoning_tokens,
         }
     )
-    if price is not None:
+    if request.cost is not None:
+        usage = usage.model_copy(update={"cost": _plus(usage.cost, request.cost)})
+    elif price is not None:
         usage = usage.model_copy(update={"cost": add_cost(usage.cost, price, request, model)})
     return usage
 

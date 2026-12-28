@@ -1,8 +1,8 @@
 """OpenRouter (`openrouter/` models, named `vendor/model` after the prefix): Chat Completions with OpenRouter's
-usage accounting and reasoning field.
+usage accounting and reasoning field, and decision models over `/decisions`.
 
-Unmeasured: no inference call has run through this plugin (no key here). The model list is public (measured
-2026-10-24: 469 models, prices per token as strings).
+The model list is public, prices per token as strings. It says which models are decision models: the chat endpoint
+refuses them, their names do not tell, and models.dev lists none (measured 2026-12-28: 54).
 """
 
 from __future__ import annotations
@@ -13,7 +13,9 @@ import httpx
 from pydantic import BaseModel, Field, JsonValue
 
 import aid
+from aid.model_lists import own_models
 from aid.protocol import AidError, ModelCost, ModelEntry
+from aid_agent.decision import DecisionModel
 from aid_agent.model import OpenAIChatModel
 from aid_models.decisions import DecisionsClient
 from aid_models.embedding import OpenAIEmbedder
@@ -25,12 +27,15 @@ if TYPE_CHECKING:
 
     from aid_agent.attachments import Encoded
     from aid_agent.messages import ModelMessage
-    from aid_agent.model import ModelInfo
+    from aid_agent.model import ModelInfo, Transport
 
 
 KEY_ENV: Final = "OPENROUTER_API_KEY"
 PROVIDER: Final = Provider("https://openrouter.ai/api/v1", KEY_ENV, headers={"X-Title": "aid"})
-MODELS_URL: Final = "https://openrouter.ai/api/v1/models"
+MODELS_URL: Final = "https://openrouter.ai/api/v1/models?output_modalities=text,decisions"
+"""Without the query the list leaves decision models out."""
+DECISIONS: Final = "decisions"
+"""The output modality of a decision model."""
 FETCH_TIMEOUT: Final = 10.0
 PER: Final = 1_000_000
 """OpenRouter prices per token; aid's per million."""
@@ -56,9 +61,14 @@ class _TopProvider(BaseModel):
     max_completion_tokens: int | None = None
 
 
+class _Architecture(BaseModel):
+    output_modalities: list[str] = Field(default_factory=list[str])
+
+
 class _Model(BaseModel):
     id: str
     name: str | None = None
+    architecture: _Architecture = Field(default_factory=_Architecture)
     context_length: int | None = None
     pricing: _Pricing = Field(default_factory=_Pricing)
     top_provider: _TopProvider = Field(default_factory=_TopProvider)
@@ -85,6 +95,7 @@ class _Model(BaseModel):
             output=self.top_provider.max_completion_tokens,
             reasoning=None if parameters is None else "reasoning" in parameters,
             tools=None if parameters is None else "tools" in parameters,
+            decides=DECISIONS in self.architecture.output_modalities or None,
             cost=cost,
         )
 
@@ -130,7 +141,13 @@ class OpenRouter(aid.ModelProvider):
     name = "openrouter"
     key_env = KEY_ENV
 
-    async def transport(self, model: str) -> OpenRouterChat:
+    async def transport(self, model: str) -> Transport:
+        """A decision model as the day's model list names it; without a list everything is a chat model, and OpenRouter's
+        refusal names the difference."""
+        listed, _ = await own_models(type(self), self.name)
+        # A variant (`…:free`) the list leaves out is still its model.
+        if any(entry.decides and entry.id in (model, model.partition(":")[0]) for entry in listed):
+            return DecisionModel(DecisionsClient(f"{self.name}/{model}", PROVIDER))
         return OpenRouterChat(f"{self.name}/{model}", PROVIDER)
 
     async def embedder(self, model: str, dimensions: int | None, settings: Mapping[str, JsonValue]) -> OpenAIEmbedder:

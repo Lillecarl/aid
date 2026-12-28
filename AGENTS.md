@@ -560,6 +560,12 @@ on reusable decisions and current boundaries; put long investigations and dated 
   never a no, a gate stays shut). `DecisionsClient` = `POST <base>/decisions`. `providers.decider(name, providers,
   settings=)`: plugin `ModelProvider.decider` only (default `no_decider`); OpenRouter's. Question types differ per host
   (400 → `decision_failed`). OpenRouter's SDK is not used: 228k generated lines, +27 MiB, asyncio (measured).
+  Agents on one (#102, `aid_agent.decision.DecisionModel`, a transport over a `Decider`): each field of `output_type` is a
+  question (`bool`; `float` 0 to 1 = the probability; `Literal`/enum, option meanings by a union of described
+  `Literal`s), its description the text; state = the chat messages. Text output, other fields, tools → `not_decidable`
+  unsent, so a session needs `tools=[]` (an instructions spec `fresh_turns` too: `compact`); `Unanswered` → `undecided`, no
+  retry. Probabilities stream as a thought. Cost: the provider's (`RequestUsage.cost`), as models.dev lists none. The
+  OpenRouter plugin tells them apart by its day-cached list (`ModelEntry.decides`).
 - `src/aid/removals.py` — `remove`'s plans: paths, globs (`glob.translate`, hidden included), regexes (searched),
   excludes and filters (kind, age, git tracked/ignored from two `git ls-files`) → every entry that goes, before
   anyone is asked. A matched directory goes whole (rmtree at execution, whatever it then holds); one holding a kept

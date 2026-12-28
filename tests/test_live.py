@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 import pytest
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter
 
 from aid.coding import coding_tools
 from aid.discovery import discover
+from aid.model_lists import ENV_LISTS
 from aid.protocol import AidError, Output, SessionEvent, Usage
 from aid.providers import catalog_model, decider, embedder, reranker, resolve
 from aid_agent.agent import Agent, Tool
@@ -395,6 +396,35 @@ async def test_a_reranker(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     assert [r.index for r in best.ranked] == [2]
     assert result.cost is not None
     assert 0 < result.cost < TURN_BOUND
+
+
+class Ticket(BaseModel):
+    defect: bool = Field(description="Does the customer report a defect?")
+    team: Literal["payments", "account"] = Field(description="Which team owns the ticket?")
+    urgent: float = Field(ge=0, le=1, description="Is revenue being lost right now?")
+
+
+async def test_a_typed_agent_on_a_decision_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Told apart from chat models by OpenRouter's own list (#102)."""
+    keyed(monkeypatch, "OPENROUTER_API_KEY")
+    monkeypatch.delenv(ENV_LISTS)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    name = "openrouter/~typesafe/jev-latest"
+    transport = await resolve(name, discover([PLUGINS], only=["openrouter"]).model_providers, tmp_path.name)
+    seen: list[SessionEvent] = []
+
+    async def emit(item: SessionEvent) -> None:
+        seen.append(item)
+
+    agent = Agent(name, "You sort support tickets.", output_type=Ticket)
+    async with backend(tmp_path, agent, transport=transport) as session:
+        answer = await session.prompt("The page is blank after I click Pay. We lose every sale until this works!", emit)
+    ticket = Ticket.model_validate(answer.output)
+    assert (ticket.defect, ticket.team) == (True, "payments")
+    assert ticket.urgent > 0.5
+    [usage] = [item for item in seen if isinstance(item, Usage)]
+    assert usage.cost is not None
+    assert 0 < usage.cost.amount < TURN_BOUND
 
 
 DECIDERS: Final = ["openrouter/~typesafe/jev-latest", "openrouter/baseten/elephant-1"]

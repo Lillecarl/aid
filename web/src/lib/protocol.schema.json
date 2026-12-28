@@ -1868,6 +1868,17 @@
           ],
           "default": null
         },
+        "decides": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "id": {
           "type": "string"
         },
@@ -1934,6 +1945,7 @@
         "output",
         "reasoning",
         "tools",
+        "decides",
         "cost",
         "unsupported"
       ],

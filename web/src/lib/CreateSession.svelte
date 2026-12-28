@@ -106,7 +106,12 @@
   const tokens = (count: number | null): string =>
     count === null ? "" : count >= 1000 ? `${Math.round(count / 1000)}K` : String(count);
   const modelLabel = (m: ModelEntry): string =>
-    [m.id, m.context === null ? "" : `${tokens(m.context)} context`, m.unsupported === null ? "" : "unsupported"]
+    [
+      m.id,
+      m.context === null ? "" : `${tokens(m.context)} context`,
+      m.decides === true ? "typed answers only" : "",
+      m.unsupported === null ? "" : "unsupported",
+    ]
       .filter((part) => part !== "")
       .join(" · ");
 

@@ -84,6 +84,8 @@ class RequestUsage:
     cache_write_tokens: int = 0
     reasoning_tokens: int | None = None
     """None: the provider counts no thinking apart (Anthropic bills it inside `output_tokens`)."""
+    cost: float | None = None
+    """What the provider says the request cost (USD), where models.dev prices no such model; it wins over a price."""
 
 
 @dataclass
