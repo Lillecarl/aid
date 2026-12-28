@@ -29,8 +29,7 @@ import anyio
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
-from aid.backends.acp import choose_permission
-from aid.backends.permissions import PermissionWaits
+from aid.backends.permissions import PermissionWaits, choose_permission
 from aid.env import agent_environment
 from aid.mcp import AID_TOOLS_RULE, MCP_CONFIG_FILE, claude_config, claude_rules, session_servers, write_private
 from aid.protocol import (

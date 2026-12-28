@@ -25,7 +25,6 @@ from aid.client import connect
 from aid.coding import CODING, OUTPUTS_DIR, Coding, asking_names, coding_tools
 from aid.decide import decision_tools
 from aid.instructions import compose, environment
-from aid.mcp_client import McpConnections
 from aid.messaging import ARRIVED, arrived
 from aid.protocol import (
     AidError,
@@ -66,7 +65,7 @@ if TYPE_CHECKING:
 
     from aid.backends.base import Emit, Notifier
     from aid.discovery import Catalog
-    from aid.mcp_client import ChannelSink
+    from aid.mcp_client import ChannelSink, McpConnections
     from aid.protocol import AnswerPermission, MessageEntry
     from aid.spec import NativeSpec, PermissionMode
     from aid_models.decisions import Decider
@@ -556,6 +555,9 @@ async def open_native(spec: NativeSpec, state_dir: anyio.Path) -> AsyncGenerator
         async with _open_native(spec, state_dir, None) as backend:
             yield backend
         return
+    # Only here: the `mcp` library costs half a second and tens of MiB (#105).
+    from aid.mcp_client import McpConnections  # noqa: PLC0415
+
     box = spec.sandbox
     if box is not None:
         # Before a server starts under it: a stdio server is a program the session starts.

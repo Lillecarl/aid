@@ -1,4 +1,4 @@
-"""aid's MCP server list, in the shapes ACP and Claude Code's `--mcp-config` take."""
+"""aid's MCP server list: what a session gets, and the shape Claude Code's `--mcp-config` takes."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import os
 import sys
 from typing import TYPE_CHECKING, Final, Literal, TypedDict
 
-from acp.schema import EnvVariable, HttpHeader, HttpMcpServer, McpServerStdio, SseMcpServer
 from pydantic import JsonValue, TypeAdapter
 
 from aid.control import ENV_AGENT_CONNECTION
@@ -90,19 +89,6 @@ def session_servers(spec: AcpSpec | ClaudeSdkSpec, session: str) -> list[McpServ
     if not spec.aid_tools:
         return list(spec.mcp_servers)
     return [*spec.mcp_servers, builtin_server(session)]
-
-
-def to_acp(server: McpServer) -> McpServerStdio | HttpMcpServer | SseMcpServer:
-    match server:
-        case McpStdio():
-            env = [EnvVariable(name=k, value=v) for k, v in server.env.items()]
-            return McpServerStdio(name=server.name, command=server.command[0], args=server.command[1:], env=env)
-        case McpHttp():
-            headers = [HttpHeader(name=k, value=v) for k, v in server.headers.items()]
-            return HttpMcpServer(type="http", name=server.name, url=server.url, headers=headers)
-        case McpSse():
-            headers = [HttpHeader(name=k, value=v) for k, v in server.headers.items()]
-            return SseMcpServer(type="sse", name=server.name, url=server.url, headers=headers)
 
 
 def claude_config(servers: Iterable[McpServer]) -> ClaudeMcpConfig:

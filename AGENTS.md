@@ -274,7 +274,9 @@ on reusable decisions and current boundaries; put long investigations and dated 
   `ModelSlots` frees a session's slots when its worker exits (waits first, else its own next waiter inherits) and
   refuses a late acquire whose release overtook it (separate connections). Pricing asks the transport
   (`Transport.cache_reads_in_prompt`), never its class: wrappers hide classes.
-- `src/aid/backends/` — `acp.py`, `native.py`, `claude_sdk.py`; each implements `base.Backend`.
+- `src/aid/backends/` — `acp.py`, `native.py`, `claude_sdk.py`; each implements `base.Backend`. `open_backend` imports the
+  one a session runs, and native imports `mcp_client` only with `mcp_servers`: a plain native worker loads neither `acp`
+  nor `mcp` (#105, `tests/test_worker_imports.py`; 2.0 → 1.0 s, 142 → 101 MB). Import neither from a shared module.
 - `agent/src/aid_agent/attachments.py` — what native requests carry beside text (#66 images, #72 PDFs): `AttachmentPart(media_type,
   sha256, tool_call_id)` follows the UserPromptPart (or the ToolReturnPart) it goes with; `AttachmentStore` =
   `<session dir>/attachments/<sha256>`, format by magic bytes (PNG/JPEG/GIF/WebP, PDF `%PDF-`), caps 5 MB an image,
@@ -493,6 +495,9 @@ on reusable decisions and current boundaries; put long investigations and dated 
   classifier, deleted with the supervisor; one request at a time) gets one turn per request. allow/deny answer as
   the plugin (a deny's reason reaches the agent as `aid's supervision check said:`); escalate forwards with the
   reason as note; failure or `CLASSIFIER_WINDOW` hands on silently. Tests' `py_spec` sets it None.
+  `decision_classifier` (#104, opt-in: a second host reads each request) = Jev 1.16 on the same instructions; allow needs
+  verdict, cause `harmless` and `ALLOW_FROM` to agree (`DecisionVerdict.settled`), `REASONS` words the cause; numbers in
+  `classifier.py`. Re-measure before changing its model.
   Rulings (`rulings.py`, `plugin_dir/rulings.db`): every routed request (`rulings`: session, turn, seq, mode, input,
   remove's `plan`, end, allowed, decided_by, said) and its holders (`ruling_steps`: forwarded with note, silent,
   decided, gone); a failed write is logged, never fatal. `query` (`aid.sql.ask`): one read-only statement over

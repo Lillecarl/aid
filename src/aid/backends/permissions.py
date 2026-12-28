@@ -8,9 +8,24 @@ from typing import TYPE_CHECKING
 import anyio
 
 from aid.protocol import PermissionDecider, PermissionDecision, answers_problem
+from aid.spec import PermissionMode
 
 if TYPE_CHECKING:
-    from aid.protocol import AnswerPermission, PermissionRequest, QuestionAnswer
+    from aid.protocol import AnswerPermission, PermissionChoice, PermissionRequest, QuestionAnswer
+
+
+_ALLOW_KINDS = ("allow_once", "allow_always")
+_REJECT_KINDS = ("reject_once", "reject_always")
+
+
+def choose_permission(mode: PermissionMode, options: list[PermissionChoice]) -> str | None:
+    """The option a policy picks; None cancels the request. `ask` refuses: it is the answer when nobody does."""
+    kinds = _ALLOW_KINDS if mode is PermissionMode.ALLOW else _REJECT_KINDS
+    for kind in kinds:
+        for option in options:
+            if option.kind == kind:
+                return option.option_id
+    return None
 
 
 @dataclass

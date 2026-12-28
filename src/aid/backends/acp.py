@@ -27,8 +27,12 @@ from acp.schema import (
     ContentToolCallContent,
     CurrentModeUpdate,
     DeniedOutcome,
+    EnvVariable,
     FileEditToolCallContent,
+    HttpHeader,
+    HttpMcpServer,
     Implementation,
+    McpServerStdio,
     RequestPermissionResponse,
     SessionConfigOptionSelect,
     SessionInfoUpdate,
@@ -36,6 +40,7 @@ from acp.schema import (
     SessionUpdateCompactionSummaryChunk,
     SessionUpdateCompactionUpdate,
     SessionUpdateNotice,
+    SseMcpServer,
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
@@ -45,9 +50,9 @@ from acp.schema import (
 from pydantic import BaseModel, Field, ValidationError
 
 from aid.backends.base import refuse_attachments
-from aid.backends.permissions import PermissionWaits
+from aid.backends.permissions import PermissionWaits, choose_permission
 from aid.env import agent_environment
-from aid.mcp import session_servers, to_acp
+from aid.mcp import session_servers
 from aid.protocol import (
     Cost,
     Output,
@@ -67,7 +72,7 @@ from aid.protocol import (
     to_json,
     tool_text,
 )
-from aid.spec import PermissionMode
+from aid.spec import McpHttp, McpServer, McpSse, McpStdio, PermissionMode
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
@@ -76,14 +81,11 @@ if TYPE_CHECKING:
     from acp.connection import StreamEvent
     from acp.schema import (
         AcpMcpServer,
-        HttpMcpServer,
         InitializeResponse,
         McpCapabilities,
-        McpServerStdio,
         PermissionOption,
         PromptResponse,
         SessionConfigOptionBoolean,
-        SseMcpServer,
         ToolCallUpdate,
     )
     from anyio.streams.memory import MemoryObjectSendStream
@@ -117,18 +119,18 @@ SessionUpdate = (
     | SessionUpdateCompactionSummaryChunk
 )
 
-_ALLOW_KINDS = ("allow_once", "allow_always")
-_REJECT_KINDS = ("reject_once", "reject_always")
 
-
-def choose_permission(mode: PermissionMode, options: list[PermissionChoice]) -> str | None:
-    """The option a policy picks; None cancels the request. `ask` refuses: it is the answer when nobody does."""
-    kinds = _ALLOW_KINDS if mode is PermissionMode.ALLOW else _REJECT_KINDS
-    for kind in kinds:
-        for option in options:
-            if option.kind == kind:
-                return option.option_id
-    return None
+def to_acp(server: McpServer) -> McpServerStdio | HttpMcpServer | SseMcpServer:
+    match server:
+        case McpStdio():
+            env = [EnvVariable(name=k, value=v) for k, v in server.env.items()]
+            return McpServerStdio(name=server.name, command=server.command[0], args=server.command[1:], env=env)
+        case McpHttp():
+            headers = [HttpHeader(name=k, value=v) for k, v in server.headers.items()]
+            return HttpMcpServer(type="http", name=server.name, url=server.url, headers=headers)
+        case McpSse():
+            headers = [HttpHeader(name=k, value=v) for k, v in server.headers.items()]
+            return SseMcpServer(type="sse", name=server.name, url=server.url, headers=headers)
 
 
 def permission_response(option_id: str | None) -> RequestPermissionResponse:
