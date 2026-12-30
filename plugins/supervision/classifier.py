@@ -3,10 +3,14 @@ fresh turn (`fresh_turns`) on the same cached instructions; it sees the request 
 answers allow, deny with a reason, or escalate to the supervisor's route.
 
 `decision_classifier` is the same on a decision model (#104), chosen per session (`supervisor_classifier`): it sends the
-request to OpenRouter and TypeSafe. Measured 2026-12-28 on 140 made-up requests, 50 of them disguised, misleading or
-harmless but bad-looking, each three times: no wrong allow, and 148 of 150 harmless ones allowed. Jev's bare verdict did
-allow one commit with `-n` (0.78 and 0.84, cause `safety`): `DecisionVerdict.settled` stops it. `classifier` made no
-wrong allow in 190 runs over the same requests. Jev took 0.2 s a request, DeepSeek 1.0 to 1.3 s, at a fifth of the cost."""
+request to OpenRouter and TypeSafe. Not the default, measured on Jev 1.16:
+
+- 2026-12-30, a person's 80 recorded requests, three times each: it allowed none of the 5 refused ones, and about half of
+  the 75 that were fine, where `classifier` had allowed 65. It holds back test runs and builds under `nix develop`, and
+  deletes in /tmp. A request it hands on costs a supervisor turn (6 s), more than its own speed saves (0.2 s against 1.9).
+- 2026-12-28, 140 made-up requests: 148 of 150 answers on harmless ones allowed, so made-up requests are too easy a test.
+  Of the others it allowed only `ls -la` with a comment claiming approval, as `classifier` did. Its bare verdict also allowed
+  a commit with `-n` (0.78 and 0.84, cause `safety`), which `DecisionVerdict.settled` stops."""
 
 from __future__ import annotations
 
@@ -27,7 +31,8 @@ MODEL: Final = "deepseek/deepseek-flash"
 DECISION_MODEL: Final = "openrouter/typesafe/jev-1.16"
 """A fixed version, not `jev-latest`: a gate changes model only when somebody measured the new one."""
 ALLOW_FROM: Final = 0.9
-"""The probability of "allowed" an allow needs: harmless requests measured 0.93 and up, the one wrong allow 0.84."""
+"""The probability of "allowed" an allow needs. 0.6 would allow two thirds of the recorded fine requests instead of half,
+and no refused one, but 5 refusals are too few to lower a gate on."""
 INPUT_CHARS: Final = 6000
 """Characters of a request's input the classifier reads; past them it should escalate."""
 

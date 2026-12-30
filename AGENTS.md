@@ -497,7 +497,8 @@ on reusable decisions and current boundaries; put long investigations and dated 
   reason as note; failure or `CLASSIFIER_WINDOW` hands on silently. Tests' `py_spec` sets it None.
   `decision_classifier` (#104, opt-in: a second host reads each request) = Jev 1.16 on the same instructions; allow needs
   verdict, cause `harmless` and `ALLOW_FROM` to agree (`DecisionVerdict.settled`), `REASONS` words the cause; numbers in
-  `classifier.py`. Re-measure before changing its model.
+  `classifier.py`: on recorded requests it hands on half of the fine ones, so not the default. Re-measure before changing its
+  model, on recorded requests: made-up ones were too easy.
   Rulings (`rulings.py`, `plugin_dir/rulings.db`): every routed request (`rulings`: session, turn, seq, mode, input,
   remove's `plan`, end, allowed, decided_by, said) and its holders (`ruling_steps`: forwarded with note, silent,
   decided, gone); a failed write is logged, never fatal. `query` (`aid.sql.ask`): one read-only statement over
